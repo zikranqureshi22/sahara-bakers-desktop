@@ -631,3 +631,53 @@ body.pos-only #net-badge,
 body.pos-only #theme-toggle { display: none !important; }
 body.pos-only .user-chip { display: inline-flex !important; align-items: center; font-weight: 800; font-size: 16px; }
 body.pos-only .app-header { justify-content: flex-end; }
+
+/* v2.2.0 — Worker D: expenses + summary */
+/* Plain-CSS bar charts (E2 expense report, R1 Tafseel tab) — koi chart
+ * library nahi. Sahara theme ke variables istemal hote hain. */
+.wd-bar-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.wd-bar-label { flex: 0 0 190px; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-bar-track { flex: 1; height: 14px; background: var(--hover); border-radius: 7px; overflow: hidden; }
+.wd-bar-fill { height: 100%; background: var(--primary); border-radius: 7px; }
+.wd-bar-val { flex: 0 0 110px; text-align: right; font-size: 13px; }
+@media (max-width: 640px) {
+  .wd-bar-label { flex-basis: 120px; }
+  .wd-bar-val { flex-basis: 90px; }
+}
+
+/* v2.2.0 — Worker C: deals + inventory */
+/* Deal Builder rows (D1): kind badge + picker + qty + remove. */
+.deal-comp-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.deal-comp-row .input { flex: 1; min-width: 140px; }
+.deal-comp-kind { flex: 0 0 130px; font-size: 13px; font-weight: 700; }
+/* Low-stock print view (I4): A4 jaisa saaf view; buttons print nahi hote. */
+.low-print { max-width: 800px; margin: 0 auto; padding: 16px; }
+.low-print h1 { font-size: 20px; margin: 12px 0 4px; }
+@media print {
+  .low-print .no-print { display: none !important; }
+}
+
+/* v2.2.0 — Worker E: staff + printer layer */
+.staff-tabs { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+.staff-tab.active { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+.role-chip { display: inline-block; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border, #4a3d33); font-size: 13px; font-weight: 700; margin: 2px 4px 2px 0; }
+.printer-dot-green { color: #15803d; font-weight: 700; }
+.printer-dot-blue { color: #1d4ed8; font-weight: 700; }
+.ps-station-row { background: var(--panel2); }
+
+/* v2.2.0 — Worker B: POS sale flows */
+.pos-card { touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.pos-disc-toggle { display: inline-flex; border: 1px solid #4a3d33; border-radius: 8px; overflow: hidden; flex: none; }
+.pos-disc-btn { background: #171310; color: #f5f0eb; border: none; padding: 6px 10px; font-weight: 800; cursor: pointer; }
+.pos-disc-btn.active { background: #f97316; color: #fff; }
+.pos-disc-eq { font-size: 13px; font-weight: 700; color: #b8a99c; white-space: nowrap; }
+.pos-check-row { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; margin: 8px 0; cursor: pointer; }
+.pos-check-row input { width: 18px; height: 18px; accent-color: #f97316; }
+.pos-kot-line { font-size: 14px; margin: 4px 0 8px; }
+.pos-dlv { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; padding: 10px; border: 1px solid #3a2f27; border-radius: 10px; }
+.pos-dlv-hint { color: #fdba74; font-weight: 700; font-size: 13px; margin: 0; }
+.pos-dlv-hint:empty { display: none; }
+.pos-dialog-err { color: #f87171; font-weight: 700; font-size: 14px; margin: 8px 0 0; }
+.pos-dialog-err:empty { display: none; }
+.pos-reason-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.pos-reason-chip.active { background: #f97316; color: #fff; border-color: #f97316; }
