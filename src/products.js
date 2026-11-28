@@ -50,6 +50,34 @@ function renderProducts(container) {
     '<option value="finished"' + (currentFilter === 'finished' ? ' selected' : '') + '>Finish Goods</option>' +
     '</select></div>');
   wrap.appendChild(searchRow);
+
+  // v2.2.0 (D1): Deals — Components. Sirf category 'Deals' wale
+  // finished items yahan aate hain; har deal ke components
+  // DealBuilder (src/deals.js) se dekhe/badley jate hain.
+  const deals = products.filter((p) => p.type === 'finished' && p.category === 'Deals');
+  const dealsCard = el('<div class="card"><h2>Deals — Components</h2></div>');
+  if (deals.length === 0) {
+    dealsCard.appendChild(el('<p class="muted">Koi deal item nahi hai — category "Deals" wala Finish Good deal banta hai.</p>'));
+  } else {
+    const dealRows = deals.map((d) => {
+      const summary = window.DealBuilder ? window.DealBuilder.summary(d.id) : '';
+      return '<tr><td><b>' + esc(d.name) + '</b><br><span class="muted">' + esc(summary || 'Abhi koi hissa nahi hai') + '</span></td>' +
+        '<td>' + esc(window.App.moneyOrDash(d.price)) + '</td>' +
+        '<td>' + (canEdit && window.DealBuilder ? '<button type="button" class="btn btn-sm deal-edit-btn" data-id="' + esc(d.id) + '">Edit Components</button>' : '') + '</td></tr>';
+    }).join('');
+    dealsCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Deal</th><th>Price</th><th></th></tr></thead><tbody>' + dealRows + '</tbody></table></div>'));
+    dealsCard.querySelectorAll('.deal-edit-btn').forEach((b) => b.addEventListener('click', () => {
+      const d = deals.find((x) => String(x.id) === String(b.getAttribute('data-id')));
+      if (d && window.DealBuilder) window.DealBuilder.open(d, () => renderProducts(container));
+    }));
+  }
+  wrap.appendChild(dealsCard);
+
+  // v2.2.0 (M1/M2): Menu Export/Import + CSV import (src/menu-io.js).
+  const menuIoWrap = el('<div id="menu-io-wrap"></div>');
+  wrap.appendChild(menuIoWrap);
+  if (window.MenuIO) window.MenuIO.renderInto(menuIoWrap, { canEdit, onChanged: () => renderProducts(container) });
+
   const tableWrap = el('<div id="products-table-wrap"></div>');
   wrap.appendChild(tableWrap);
 
@@ -69,7 +97,12 @@ function renderProducts(container) {
     }
     const cards = list.map((p) => {
       const qty = window.App.totalStock(p);
-      const low = window.App.isLowStock(p);
+      // v2.2.0 (I3): Warehouse haalat — 'out' (Khatam) / 'low' (Kam
+      // Stock) / 'ok'. Dual display (I2) factor 1 par null hota hai.
+      const whState = DB.stockStateFor ? DB.stockStateFor(p) : (window.App.isLowStock(p) ? 'low' : 'ok');
+      const low = whState === 'low' || whState === 'out';
+      const lowLabel = whState === 'out' ? 'Khatam' : 'Kam Stock';
+      const dual = DB.dualDisplayFor ? DB.dualDisplayFor(p, qty) : null;
       const hasPrice = p.price != null && p.price !== '';
       const imgHtml = p.image
         ? '<img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'"><span class="product-ph" style="display:none">' + esc(String(p.name || '').slice(0, 12)) + '</span>'
@@ -82,7 +115,7 @@ function renderProducts(container) {
         // v2.1.0 — Cost line sirf canSeeCost() walon ko dikhe, warna
         // kuch nahi; blank cost "—" dikhaye, 0 ya andaza nahi.
         (canSeeCost() ? '<div class="p-meta">Cost: ' + esc(window.App.moneyOrDash(p.purchasePrice)) + '</div>' : '') +
-        '<div class="' + (hasPrice ? 'p-stock' : 'p-stock p-stock-strong') + '">Stock: <b>' + qty + '</b> ' + esc(p.unit || '') + (low ? ' · <span class="low-tag">Kam Stock</span>' : '') + '</div></div>';
+        '<div class="' + (hasPrice ? 'p-stock' : 'p-stock p-stock-strong') + '">Stock: <b>' + qty + '</b> ' + esc(p.unit || '') + (dual ? ' · ' + esc(dual) : '') + (low ? ' · <span class="low-tag">' + lowLabel + '</span>' : '') + '</div></div>';
     }).join('');
     tableWrap.appendChild(el('<div class="product-grid" id="products-grid">' + cards + '</div>'));
     // No Edit/Delete buttons on the main listing: clicking a card opens
@@ -133,7 +166,15 @@ function renderProducts(container) {
     form.appendChild(el('<label>Type</label>')); form.appendChild(typeSel);
     form.appendChild(el('<label>Category</label>')); form.appendChild(catIn);
     form.appendChild(el('<label>Unit</label>')); form.appendChild(unitSel); form.appendChild(unitCustom);
+    // v2.2.0 (I2): kharid/istemaal unit pair. Khaali = Unit jaisa hi
+    // (factor 1). Stock hamesha usage unit mein hota hai.
+    const purchUnitIn = el('<input id="pf-purchase-unit" class="input" type="text" maxlength="30" value="' + esc(prod.purchaseUnit || '') + '" placeholder="Purchase unit — khaali = Unit jaisa hi (jaise Carton)">');
+    const usageUnitIn = el('<input id="pf-usage-unit" class="input" type="text" maxlength="30" value="' + esc(prod.usageUnit || '') + '" placeholder="Usage unit — khaali = Unit jaisa hi (jaise Bottle)">');
+    const factorIn = el('<input id="pf-factor" class="input" type="number" min="0" step="any" value="' + (prod.conversionFactor != null ? esc(prod.conversionFactor) : '') + '" placeholder="Conversion factor — khaali = 1 (jaise Carton mein 24 Bottle)">');
     form.appendChild(el('<label>Sale Price (Rs)</label>')); form.appendChild(priceIn);
+    form.appendChild(el('<label>Purchase Unit (I2)</label>')); form.appendChild(purchUnitIn);
+    form.appendChild(el('<label>Usage Unit (I2)</label>')); form.appendChild(usageUnitIn);
+    form.appendChild(el('<label>Conversion Factor (I2)</label>')); form.appendChild(factorIn);
     if (isOwner()) { form.appendChild(el('<label>Purchase Price / Cost (Rs)</label>')); form.appendChild(purchIn); }
     form.appendChild(el('<label>Details</label>')); form.appendChild(detailsIn);
     form.appendChild(el('<label>Low Stock Limit</label>')); form.appendChild(lowIn);
@@ -142,7 +183,7 @@ function renderProducts(container) {
     // v2.1.0 — Owner ke liye maujooda item edit karte waqt Cost
     // Price ke ilawa SAB fields read-only/disabled hain.
     if (isOwner() && !isNew) {
-      [nameIn, typeSel, catIn, unitSel, priceIn, detailsIn, lowIn, skuIn, barcodeIn].forEach((inp) => { inp.disabled = true; });
+      [nameIn, typeSel, catIn, unitSel, priceIn, detailsIn, lowIn, skuIn, barcodeIn, purchUnitIn, usageUnitIn, factorIn].forEach((inp) => { inp.disabled = true; });
     }
     const row = el('<div class="form-actions"></div>');
     row.appendChild(el('<button type="submit" class="btn btn-primary">Save</button>'));
@@ -167,6 +208,9 @@ function renderProducts(container) {
       // badalti hai; Manager ki edit central DB.updateItem se save
       // hoti hai (jo purchasePrice/costPrice patch se khud drop
       // karta hai).
+      // v2.2.0 (I2): factor khaali = null (1); 0 ya negative mana hai.
+      const factorVal = factorIn.value === '' ? null : Number(factorIn.value);
+      if (factorVal != null && (!isFinite(factorVal) || factorVal <= 0)) { notify('Issue — Conversion factor 0 se zyada hona chahiye (ya khaali)', 'error'); return; }
       const rec = {
         name, type: typeSel.value, category: catIn.value.trim(), unit,
         price: priceIn.value === '' ? null : Number(priceIn.value),
@@ -174,6 +218,9 @@ function renderProducts(container) {
         lowThreshold: lowIn.value === '' ? null : Number(lowIn.value),
         sku: skuIn.value.trim() || null,
         barcode: barcodeIn.value.trim() || null,
+        purchaseUnit: purchUnitIn.value.trim() || null,
+        usageUnit: usageUnitIn.value.trim() || null,
+        conversionFactor: factorVal,
       };
       if (isNew) {
         if (DB.checkUniqueness) {
@@ -200,7 +247,7 @@ function renderProducts(container) {
         notify('Ho Gaya ✓ — Cost price update ho gaya: ' + (prod.name || ''), 'success');
         renderProducts(container);
       } else {
-        const patch = { name, type: typeSel.value, category: catIn.value.trim(), unit, price: rec.price, lowThreshold: rec.lowThreshold, sku: rec.sku, barcode: rec.barcode };
+        const patch = { name, type: typeSel.value, category: catIn.value.trim(), unit, price: rec.price, lowThreshold: rec.lowThreshold, sku: rec.sku, barcode: rec.barcode, purchaseUnit: rec.purchaseUnit, usageUnit: rec.usageUnit, conversionFactor: rec.conversionFactor };
         const res = DB.updateItem ? DB.updateItem(prod.id, patch, window.App.user) : { ok: true };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Product update nahi ho saka'), 'error'); return; }
         prod.details = rec.details;

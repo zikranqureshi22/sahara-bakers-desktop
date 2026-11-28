@@ -21,6 +21,10 @@ function renderPurchases(container) {
   const st = S();
   const products = st.products || [];
   const branches = st.branches || [];
+  // v2.2.0 (I6): Buy Now prefill — Stock screen se aaya product id
+  // (aik dafa istemal hota hai, phir clear).
+  const prefillId = window.App._prefillPurchaseProduct || null;
+  window.App._prefillPurchaseProduct = null;
 
   const wrap = el('<div></div>');
   wrap.appendChild(el('<div class="screen-head"><h1>Purchases</h1></div>'));
@@ -175,6 +179,17 @@ function renderPurchases(container) {
   container.appendChild(wrap);
   drawLines();
   syncExpiryInput();
+  // v2.2.0 (I6): prefill apply — item pehle se chuna hua, miqdaar /
+  // rate likhna rehta hai; ghalat/old id ho to khamoshi se ignore.
+  if (prefillId) {
+    const pre = products.find((x) => String(x.id) === String(prefillId));
+    if (pre) {
+      addItemSel.value = String(pre.id);
+      syncExpiryInput();
+      notify('Buy Now — "' + pre.name + '" pehle se chuna hua hai — miqdaar aur unit price likh kar "+ Add Purchase" dabayein', 'success');
+      try { addQtyIn.focus(); } catch (e) { /* ignore */ }
+    }
+  }
 }
 
 window.Screens.purchases = renderPurchases;

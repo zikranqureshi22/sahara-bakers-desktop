@@ -49,6 +49,37 @@ function khataName(sale) {
 var P = { date: '', q: '', selectedId: null, showDeleted: false };
 var containerEl = null;
 
+/* v2.2.0 P2-4 (S16): delete ki wajah — web wali quick reasons +
+ * apni likhi hui wajah. Wajah lazmi hai; deleted-sales log mein
+ * record hoti hai. Dialog app ke maujooda modal pattern jaisa hai
+ * (confirm-overlay / confirm-box, DOM mein banaya jata hai). */
+var DELETE_REASONS = ['Ghalti se bill bana', 'Customer ne cancel kiya', 'Duplicate bill'];
+function openDeleteReasonDialog(sale, onDone) {
+  var choice = '';
+  var overlay = el('<div class="confirm-overlay"><div class="confirm-box"><h3>Sale Delete Karein?</h3><p>' + esc(billNo(sale)) + ' hamesha ke liye delete ho jayegi — stock wapas aa jayega aur Deleted Sales log mein record rahega. Ye wapas nahi aayegi.</p><p class="muted">Delete ki wajah chunein ya likhein — wajah ke baghair bill delete nahi hoga.</p><div class="pos-reason-chips">' + DELETE_REASONS.map((r) => '<button type="button" class="btn btn-sm pos-reason-chip" data-reason="' + esc(r) + '">' + esc(r) + '</button>').join('') + '</div><input class="input" id="sh-reason-text" type="text" placeholder="Apni wajah likhein (optional)"><p class="pos-dialog-err" id="sh-reason-err"></p><div class="confirm-actions"><button type="button" class="btn" id="sh-reason-cancel">Cancel</button><button type="button" class="btn btn-danger" id="sh-reason-delete">Delete</button></div></div></div>');
+  document.body.appendChild(overlay);
+  var textIn = overlay.querySelector('#sh-reason-text');
+  var errEl = overlay.querySelector('#sh-reason-err');
+  var close = function () { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+  overlay.querySelectorAll('[data-reason]').forEach((chip) => chip.addEventListener('click', () => {
+    choice = chip.getAttribute('data-reason');
+    overlay.querySelectorAll('[data-reason]').forEach((c) => c.classList.toggle('active', c === chip));
+    errEl.textContent = '';
+  }));
+  overlay.querySelector('#sh-reason-cancel').addEventListener('click', close);
+  overlay.querySelector('#sh-reason-delete').addEventListener('click', () => {
+    var text = String(textIn.value || '').trim();
+    var reason = choice ? (text ? choice + ' — ' + text : choice) : text;
+    if (!reason) {
+      errEl.textContent = 'Delete ki wajah chunein ya likhein — wajah ke baghair bill delete nahi hoga.';
+      return;
+    }
+    close();
+    onDone(reason);
+  });
+  textIn.focus();
+}
+
 function filteredSales() {
   const q = String(P.q || '').trim().toLowerCase();
   return (S().sales || [])
@@ -109,6 +140,7 @@ function drawDetail() {
     ['Amount Paid', money(sale.amountPaid)],
     ['Balance Due', money(Math.max(0, (Number(sale.total) || 0) - (Number(sale.amountPaid) || 0)))],
     ['Note', sale.note || '—'],
+    ['KOT Save (No Print)', sale.saveKotNoPrint ? 'ON — KOT save hai, print nahi hua' : 'OFF'],
   ].map((kv) => '<tr><td><b>' + esc(kv[0]) + '</b></td><td>' + esc(kv[1]) + '</td></tr>').join('');
   card.appendChild(el('<div class="table-wrap"><table><tbody>' + infoRows + '</tbody></table></div>'));
   if (sale.voidedAt) {
@@ -127,6 +159,19 @@ function drawDetail() {
     else notify('Issue — KOT abhi tayyar nahi hai — kitchen ticket baad mein aayega', 'error');
   });
   actions.appendChild(kotBtn);
+  // v2.2.0 P2-2: is sale ka "Save KOT No Print" flag badlein — KOT
+  // save rahega, print nahi hoga; KOT list se baad mein print ho
+  // sakta hai.
+  const kotNpBtn = el('<button type="button" class="btn">' + (sale.saveKotNoPrint ? 'KOT: No Print ON' : 'KOT: No Print OFF') + '</button>');
+  kotNpBtn.addEventListener('click', () => {
+    const res = DB.setSaleKotNoPrint ? DB.setSaleKotNoPrint(sale.id, !sale.saveKotNoPrint) : { ok: false, message: 'KOT setting nahi badli.' };
+    if (!res.ok) { notify('Issue — ' + (res.message || 'KOT setting nahi badli'), 'error'); return; }
+    window.App.save();
+    const nowOn = res.sale ? !!res.sale.saveKotNoPrint : !sale.saveKotNoPrint;
+    notify('Ho Gaya ✓ — ' + billNo(sale) + ': KOT ' + (nowOn ? 'save hoga — print nahi hoga' : 'print hoga'), 'success');
+    drawDetail();
+  });
+  actions.appendChild(kotNpBtn);
   if (!sale.voidedAt) {
     const voidBtn = el('<button type="button" class="btn">Void Sale</button>');
     voidBtn.addEventListener('click', async () => {
@@ -146,14 +191,17 @@ function drawDetail() {
       notify('Issue — Sirf Owner sale delete kar sakta hai.', 'error');
       return;
     }
-    const ok = await window.App.confirmDialog('Sale Delete Karein?', billNo(sale) + ' hamesha ke liye delete ho jayegi — stock wapas aa jayega aur Deleted Sales log mein record rahega. Ye wapas nahi aayegi.');
-    if (!ok) return;
-    const res = DB.deleteSale(sale.id, window.App.user);
-    if (!res.ok) { notify('Issue — ' + (res.message || 'Delete nahi ho saki'), 'error'); return; }
-    window.App.save();
-    P.selectedId = null;
-    notify('Ho Gaya ✓ — Sale ' + billNo(sale) + ' delete ho gayi — Deleted Sales log mein record hai', 'success');
-    drawDetail(); drawList(); drawDeleted();
+    // v2.2.0 P2-4: delete se pehle wajah lazmi — dialog mein quick
+    // reason ya apni wajah; wajah DB.deleteSale ko jati hai aur
+    // Deleted Sales log mein record hoti hai.
+    openDeleteReasonDialog(sale, (reason) => {
+      const res = DB.deleteSale(sale.id, window.App.user, reason);
+      if (!res.ok) { notify('Issue — ' + (res.message || 'Delete nahi ho saki'), 'error'); return; }
+      window.App.save();
+      P.selectedId = null;
+      notify('Ho Gaya ✓ — Sale ' + billNo(sale) + ' delete ho gayi — Deleted Sales log mein record hai', 'success');
+      drawDetail(); drawList(); drawDeleted();
+    });
   });
   actions.appendChild(delBtn);
   const backBtn = el('<button type="button" class="btn">Close</button>');
@@ -228,9 +276,9 @@ function drawDeleted() {
     if (dels.length === 0) card.appendChild(el('<p class="muted">Koi deleted sale nahi hai.</p>'));
     else {
       const rows = dels.map((d) =>
-        '<tr><td><b>SL-' + String(d.saleNo).padStart(4, '0') + '</b></td><td>' + esc(d.orderType || '') + '</td><td>' + esc(d.paymentMethod || '') + '</td><td><b>' + money(d.total) + '</b></td><td>' + esc(d.deletedBy || '') + '</td><td class="muted">' + esc(fmtDateTime(d.deletedAt)) + '</td></tr>'
+        '<tr><td><b>SL-' + String(d.saleNo).padStart(4, '0') + '</b></td><td>' + esc(d.orderType || '') + '</td><td>' + esc(d.paymentMethod || '') + '</td><td><b>' + money(d.total) + '</b></td><td>' + esc(d.deletedBy || '') + '</td><td>' + esc(d.reason || '') + '</td><td class="muted">' + esc(fmtDateTime(d.deletedAt)) + '</td></tr>'
       ).join('');
-      card.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Bill No</th><th>Type</th><th>Payment</th><th>Total</th><th>Deleted By</th><th>Deleted At</th></tr></thead><tbody>' + rows + '</tbody></table></div>'));
+      card.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Bill No</th><th>Type</th><th>Payment</th><th>Total</th><th>Deleted By</th><th>Wajah</th><th>Deleted At</th></tr></thead><tbody>' + rows + '</tbody></table></div>'));
     }
   }
   host.appendChild(card);

@@ -42,6 +42,22 @@ let shiftId = '';
 let tab = 'summary';
 let groupBy = 'item';
 
+/* Quick presets (R3/P2-5): aaj se peeche local dates. */
+function shiftDays(dateStr, delta) {
+  const parts = String(dateStr || '').split('-').map(Number);
+  const d = new Date(parts[0] || 1970, (parts[1] || 1) - 1, parts[2] || 1);
+  d.setDate(d.getDate() + delta);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function applyPreset(kind) {
+  const today = todayLocal();
+  if (kind === 'yesterday') { fromDate = shiftDays(today, -1); toDate = fromDate; }
+  else if (kind === 'last7') { fromDate = shiftDays(today, -6); toDate = today; }
+  else if (kind === 'last30') { fromDate = shiftDays(today, -29); toDate = today; }
+  else { fromDate = today; toDate = today; }
+  shiftId = '';
+}
+
 function salesInScope() {
   const sales = DB.salesInRange(fromDate, toDate);
   return shiftId ? sales.filter((s) => String(s.shiftId) === String(shiftId)) : sales;
@@ -135,6 +151,15 @@ function renderSalesSummary(container) {
       esc((sh.cashierName || 'Cashier') + ' — ' + String(sh.startedAt || '').slice(0, 10) + (sh.status === 'open' ? ' (Open)' : ' (Closed)')) + '</option>').join('') +
     '</select></div>' +
     '<div class="field"><label>&nbsp;</label><button type="button" class="btn btn-primary" id="ss-apply">Filter Lagayein</button> <button type="button" class="btn" id="ss-today">Aaj (Today)</button></div>' +
+    '<div class="field"><label>Quick Presets</label><div class="btn-row">' +
+    '<button type="button" class="btn" data-preset="yesterday">Yesterday</button>' +
+    '<button type="button" class="btn" data-preset="last7">Last 7 Days</button>' +
+    '<button type="button" class="btn" data-preset="last30">Last 30 Days</button>' +
+    '</div></div>' +
+    '<div class="field"><label>Export</label><div class="btn-row">' +
+    '<button type="button" class="btn" id="ss-print">Print</button>' +
+    '<button type="button" class="btn" id="ss-pdf">PDF (Save as PDF)</button>' +
+    '</div></div>' +
     '</div>');
   filterCard.appendChild(toolbar);
   wrap.appendChild(filterCard);
@@ -163,11 +188,20 @@ function renderSalesSummary(container) {
     fromDate = todayLocal(); toDate = todayLocal(); shiftId = '';
     renderSalesSummary(container);
   });
+  toolbar.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+    applyPreset(b.getAttribute('data-preset'));
+    renderSalesSummary(container);
+  }));
+  /* R2 / P2-5: Print + PDF — app ka maujooda print pattern
+   * (window.print; PDF ke liye dialog mein "Save as PDF"). */
+  toolbar.querySelector('#ss-print').addEventListener('click', () => { window.print(); });
+  toolbar.querySelector('#ss-pdf').addEventListener('click', () => { window.print(); });
 
   /* ---------- Tabs ---------- */
   const tabs = el('<div class="sum-tabs">' +
     '<button type="button" class="btn' + (tab === 'summary' ? ' btn-primary' : '') + '" data-tab="summary">Summary</button>' +
     '<button type="button" class="btn' + (tab === 'detailed' ? ' btn-primary' : '') + '" data-tab="detailed">Detailed — Bill List</button>' +
+    '<button type="button" class="btn' + (tab === 'tafseel' ? ' btn-primary' : '') + '" data-tab="tafseel">Tafseel — Analytics</button>' +
     '<button type="button" class="btn' + (tab === 'breakdown' ? ' btn-primary' : '') + '" data-tab="breakdown">Breakdown — Item-wise</button>' +
     '</div>');
   tabs.querySelectorAll('button[data-tab]').forEach((b) => b.addEventListener('click', () => {
@@ -229,6 +263,71 @@ function renderSalesSummary(container) {
       dCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Bill No</th><th>Time</th><th>Order Type</th><th>Payment</th><th>Total</th><th>Cashier</th></tr></thead><tbody>' + rows + '</tbody></table></div>'));
     }
     wrap.appendChild(dCard);
+  }
+
+  /* ---------- Tafseel tab (R1): DB.getDetailedSummary ----------
+   * Sirf sales totals — is mein cost/profit kabhi nahi aata (freeze
+   * §4.5: return mein cost/profit ka field hi nahi), is liye ye tab
+   * har role ko dikhaya ja sakta hai; role gating waisi hi rehti hai
+   * jaisi screen ki hai (ui.js can() — yahan koi gating change nahi). */
+  if (tab === 'tafseel') {
+    const det = DB.getDetailedSummary ? DB.getDetailedSummary({ from: fromDate, to: toDate }) : null;
+    const tCard = el('<div class="card"><h2>Tafseel — Analytics</h2><p class="muted">' +
+      esc(fromDate) + ' se ' + esc(toDate) + ' tak (non-voided sales).' +
+      (shiftId ? ' Shift chuni ho to Tafseel us shift ki dates ki hai — shift-wise filter is tab mein nahi lagta.' : '') + '</p></div>');
+    if (!det || det.billCount === 0) {
+      tCard.appendChild(el('<p class="muted">Is range mein koi sale nahi hai.</p>'));
+    } else {
+      const stats = el('<div class="stat-grid"></div>');
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Bills</div><div class="stat-value">' + det.billCount + '</div><div class="muted">kul bills (void ke baghair)</div></div>'));
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Total Sales</div><div class="stat-value">' + money(det.totalAmount) + '</div><div class="muted">kul bikri</div></div>'));
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Average Order Value</div><div class="stat-value">' + money(det.averageOrderValue) + '</div><div class="muted">total ÷ bills</div></div>'));
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Unique Items</div><div class="stat-value">' + det.uniqueItems + '</div><div class="muted">alag items beche gaye</div></div>'));
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Busiest Hour</div><div class="stat-value">' + (det.busiestHour == null ? '—' : det.busiestHour + ':00') + '</div><div class="muted">sab se zyada bills wala ghanta</div></div>'));
+      stats.appendChild(el('<div class="stat"><div class="stat-label">Repeat Customers</div><div class="stat-value">' + det.repeatCustomerCount + '</div><div class="muted">2+ bills wale Khata customers</div></div>'));
+      tCard.appendChild(stats);
+
+      const topRows = det.topItems.map((it, i) =>
+        '<tr><td><b>' + (i + 1) + '. ' + esc(it.itemName) + '</b></td><td><b>' + it.quantity + '</b></td><td class="r-right"><b>' + money(it.amount) + '</b></td></tr>'
+      ).join('');
+      tCard.appendChild(el('<h3>Top 5 Items — Sab Se Zyada Bikne Wale</h3>'));
+      tCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Qty</th><th class="r-right">Amount</th></tr></thead><tbody>' + topRows + '</tbody></table></div>'));
+
+      const peakHours = det.byHour.filter((h) => h.count > 0).sort((a, b) => b.count - a.count).slice(0, 5);
+      const maxHour = Math.max.apply(null, det.byHour.map((h) => h.count));
+      tCard.appendChild(el('<h3>Peak Hours — Rush Wale Ghante</h3>'));
+      tCard.appendChild(el('<div>' + peakHours.map((h) =>
+        '<div class="wd-bar-row"><div class="wd-bar-label">' + h.hour + ':00 (' + h.count + ' bills)</div>' +
+        '<div class="wd-bar-track"><div class="wd-bar-fill" style="width:' + (maxHour > 0 ? Math.max(2, Math.round((h.count / maxHour) * 100)) : 0) + '%"></div></div>' +
+        '<div class="wd-bar-val"><b>' + money(h.total) + '</b></div></div>'
+      ).join('') + '</div>'));
+
+      const maxDay = Math.max.apply(null, det.byWeekday.map((d) => d.count));
+      tCard.appendChild(el('<h3>Weekday Analysis — Hafte Ke Din</h3>'));
+      tCard.appendChild(el('<div>' + det.byWeekday.map((d) =>
+        '<div class="wd-bar-row"><div class="wd-bar-label">' + esc(d.label) + ' (' + d.count + ' bills)</div>' +
+        '<div class="wd-bar-track"><div class="wd-bar-fill" style="width:' + (maxDay > 0 ? Math.max(2, Math.round((d.count / maxDay) * 100)) : 0) + '%"></div></div>' +
+        '<div class="wd-bar-val"><b>' + money(d.total) + '</b></div></div>'
+      ).join('') + '</div>'));
+
+      const payRows = det.byPayment.map((p) =>
+        '<tr><td><b>' + esc(p.method || '—') + '</b></td><td><b>' + p.count + '</b></td><td class="r-right">' + money(p.total) + '</td><td class="r-right"><b>' + p.share + '%</b></td></tr>'
+      ).join('');
+      tCard.appendChild(el('<h3>Payment Method Breakdown</h3>'));
+      tCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Payment Method</th><th>Bills</th><th class="r-right">Total</th><th class="r-right">Share</th></tr></thead><tbody>' + payRows + '</tbody></table></div>'));
+
+      tCard.appendChild(el('<h3>Customer Insights — Khata Customers</h3>'));
+      if (!det.topKhataCustomers || det.topKhataCustomers.length === 0) {
+        tCard.appendChild(el('<p class="muted">Is range mein koi Khata customer sale nahi hai.</p>'));
+      } else {
+        const custRows = det.topKhataCustomers.map((c) =>
+          '<tr><td><b>' + esc(c.name || '—') + '</b></td><td><b>' + c.bills + '</b></td><td class="r-right"><b>' + money(c.total) + '</b></td></tr>'
+        ).join('');
+        tCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Bills</th><th class="r-right">Total</th></tr></thead><tbody>' + custRows + '</tbody></table></div>'));
+        tCard.appendChild(el('<p class="muted">' + det.repeatCustomerCount + ' Khata customers ne is range mein 2 ya zyada bills liye.</p>'));
+      }
+    }
+    wrap.appendChild(tCard);
   }
 
   if (tab === 'breakdown') {

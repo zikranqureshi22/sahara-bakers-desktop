@@ -175,25 +175,93 @@ function renderStock(container) {
   const wrap = el('<div></div>');
   wrap.appendChild(el('<div class="screen-head"><h1>Stock</h1></div>'));
 
+  // v2.2.0 (I5): Inventory Dashboard — counts + required-vs-have.
+  if (DB.inventoryCounts && DB.requiredVsHave) {
+    const counts = DB.inventoryCounts();
+    const reqRows = DB.requiredVsHave();
+    const dash = el('<div class="card"><h2>Inventory Dashboard</h2></div>');
+    const stats = el('<div class="stat-grid"></div>');
+    stats.appendChild(el('<div class="stat"><div class="stat-label">Kul Items</div><div class="stat-value">' + counts.totalProducts + '</div><div class="muted">raw ' + counts.rawCount + ' · finished ' + counts.finishedCount + '</div></div>'));
+    stats.appendChild(el('<div class="stat"><div class="stat-label">Kam Stock</div><div class="stat-value">' + counts.lowStockCount + '</div><div class="muted">low ya khatam (godown)</div></div>'));
+    stats.appendChild(el('<div class="stat"><div class="stat-label">Khatam (Out)</div><div class="stat-value">' + counts.outOfStockCount + '</div><div class="muted">godown mein 0</div></div>'));
+    stats.appendChild(el('<div class="stat"><div class="stat-label">Price Wale / Baghair</div><div class="stat-value">' + counts.pricedCount + ' / ' + counts.unpricedCount + '</div><div class="muted">price nahi = "—"</div></div>'));
+    dash.appendChild(stats);
+    dash.appendChild(el('<h3 style="margin-top:14px">Required vs Have — Recipes ke liye kacha maal</h3>'));
+    if (reqRows.length === 0) {
+      dash.appendChild(el('<p class="muted">Koi recipe nahi hai — required-vs-have table khaali hai.</p>'));
+    } else {
+      const rRows = reqRows.map((r) => {
+        const stateLabel = r.state === 'ok' ? 'OK' : (r.state === 'short' ? 'Kami' : 'Khatam');
+        return '<tr class="' + (r.state === 'ok' ? '' : 'low-row') + '"><td><b>' + esc(r.name) + '</b><br><span class="muted">' + esc((r.usedBy || []).map((u) => u.finishName + ' × ' + u.qtyPerUnit).join(', ')) + '</span></td>' +
+          '<td>' + esc(r.unit || '') + '</td><td><b>' + r.required + '</b></td><td><b>' + r.have + '</b></td>' +
+          '<td>' + (r.shortfall > 0 ? '<b>' + r.shortfall + '</b>' : '0') + '</td>' +
+          '<td>' + stateLabel + '</td></tr>';
+      }).join('');
+      dash.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Raw Item (Used By)</th><th>Unit</th><th>Required</th><th>Have (Godown)</th><th>Shortfall</th><th>Haalat</th></tr></thead><tbody>' + rRows + '</tbody></table></div>'));
+      dash.appendChild(el('<p class="muted">Required = har finish item ki 1 unit banane ke liye kul zaroorat (tamam recipes se).</p>'));
+    }
+    wrap.appendChild(dash);
+  }
+
+  // v2.2.0 (I4): Low-stock list — Print / Save as PDF (print dialog
+  // se "Save as PDF", reports.js wala pattern).
+  if (DB.listLowStock) {
+    const lowList = DB.listLowStock();
+    const lowCard = el('<div class="card"><h2>Low Stock List — Godown</h2></div>');
+    lowCard.appendChild(el('<p class="muted">' + lowList.length + ' items kam ya khatam hain (Warehouse). Print se list print ya "Save as PDF" karein.</p>'));
+    if (lowList.length === 0) {
+      lowCard.appendChild(el('<p class="muted">Sab items ki stock theek hai — koi low-stock item nahi.</p>'));
+    } else {
+      const lRows = lowList.map((r) => '<tr><td><b>' + esc(r.name) + '</b>' + (r.dualDisplay ? '<br><span class="muted">' + esc(r.dualDisplay) + '</span>' : '') + '</td><td>' + esc(r.unit || '') + '</td><td><b>' + r.balance + '</b></td><td>' + (r.limit == null ? '—' : r.limit) + '</td><td>' + (r.state === 'out' ? 'Khatam' : 'Kam Stock') + '</td></tr>').join('');
+      lowCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Have</th><th>Limit</th><th>Haalat</th></tr></thead><tbody>' + lRows + '</tbody></table></div>'));
+    }
+    const printBtn = el('<button type="button" class="btn btn-primary" style="margin-top:10px">Print / Save as PDF</button>');
+    printBtn.addEventListener('click', () => renderLowStockPrint(container));
+    lowCard.appendChild(printBtn);
+    wrap.appendChild(lowCard);
+  }
+
   // Warehouse first — a real location, separate from the 3 branches.
   const whCard = el('<div class="card"><h2>Warehouse (Godown)</h2></div>');
+  // v2.2.0 (I3): haalat DB.stockStateFor se — 'out' (Khatam) / 'low'
+  // (Kam Stock) / 'ok'. (I2): dual display. (I6): Buy Now button.
+  const canBuy = window.App.canEditItems();
   const whRows = products.map((p) => {
     const qty = window.App.stockOf(p, warehouseId);
-    const low = window.App.isLowStock(p, warehouseId);
+    const whState = DB.stockStateFor ? DB.stockStateFor(p, warehouseId) : (window.App.isLowStock(p, warehouseId) ? 'low' : 'ok');
+    const low = whState === 'low' || whState === 'out';
+    const lowLabel = whState === 'out' ? 'Khatam' : 'Kam Stock';
     const lim = window.App.lowLimitFor(p);
-    return '<tr class="' + (low ? 'low-row' : '') + '"><td>' + esc(p.name) + '</td><td>' + esc(p.unit || '') + '</td><td><b>' + qty + '</b>' + (low ? ' <span class="low-tag">Kam Stock</span>' : '') + '</td><td>' + esc(window.App.moneyOrDash(p.price)) + '</td></tr>' +
-      (low ? '<tr class="low-note-row"><td colspan="4">Kam Stock Notice — Warehouse mein sirf ' + qty + ' bacha hai (limit: ' + (lim == null ? '—' : lim) + ')</td></tr>' : '');
+    const dual = DB.dualDisplayFor ? DB.dualDisplayFor(p, qty) : null;
+    const note = low
+      ? (whState === 'out'
+        ? 'Khatam — Warehouse mein stock khatam hai (limit: ' + (lim == null ? '—' : lim) + ')'
+        : 'Kam Stock Notice — Warehouse mein sirf ' + qty + ' bacha hai (limit: ' + (lim == null ? '—' : lim) + ')')
+      : '';
+    return '<tr class="' + (low ? 'low-row' : '') + '"><td>' + esc(p.name) + '</td><td>' + esc(p.unit || '') + '</td><td><b>' + qty + '</b>' + (dual ? '<br><span class="muted">' + esc(dual) + '</span>' : '') + (low ? ' <span class="low-tag">' + lowLabel + '</span>' : '') + '</td><td>' + esc(window.App.moneyOrDash(p.price)) + '</td>' +
+      '<td>' + (canBuy ? '<button type="button" class="btn btn-sm stock-buy-now" data-id="' + esc(p.id) + '">Buy Now</button>' : '') + '</td></tr>' +
+      (low ? '<tr class="low-note-row"><td colspan="5">' + note + '</td></tr>' : '');
   }).join('');
-  whCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Stock</th><th>Price</th></tr></thead><tbody>' + whRows + '</tbody></table></div>'));
+  whCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Stock</th><th>Price</th><th>Kharidari</th></tr></thead><tbody>' + whRows + '</tbody></table></div>'));
+  // v2.2.0 (I6): Buy Now — purchase form is item ke sath pehle se
+  // bhara khulta hai (purchases.js prefill hook).
+  whCard.querySelectorAll('.stock-buy-now').forEach((b) => b.addEventListener('click', () => {
+    window.App._prefillPurchaseProduct = b.getAttribute('data-id');
+    window.App.go('purchases');
+  }));
   wrap.appendChild(whCard);
 
   branches.forEach((b) => {
     const card = el('<div class="card"><h2>' + esc(b.name) + '</h2></div>');
     const rows = products.map((p) => {
       const qty = window.App.stockOf(p, b.id);
-      const low = window.App.isLowStock(p, b.id);
+      // v2.2.0 (I3): branch par balance 0 = 'none' (item wahan rakha
+      // hi nahi gaya) — koi tag nahi; 'low' par Kam Stock tag.
+      const brState = DB.stockStateFor ? DB.stockStateFor(p, b.id) : (window.App.isLowStock(p, b.id) ? 'low' : 'ok');
+      const low = brState === 'low';
       const lim = window.App.lowLimitFor(p);
-      return '<tr class="' + (low ? 'low-row' : '') + '"><td>' + esc(p.name) + '</td><td>' + esc(p.unit || '') + '</td><td><b>' + qty + '</b>' + (low ? ' <span class="low-tag">Kam Stock</span>' : '') + '</td><td>' + esc(window.App.moneyOrDash(p.price)) + '</td></tr>' +
+      const dual = DB.dualDisplayFor ? DB.dualDisplayFor(p, qty) : null;
+      return '<tr class="' + (low ? 'low-row' : '') + '"><td>' + esc(p.name) + '</td><td>' + esc(p.unit || '') + '</td><td><b>' + qty + '</b>' + (dual ? '<br><span class="muted">' + esc(dual) + '</span>' : '') + (low ? ' <span class="low-tag">Kam Stock</span>' : '') + '</td><td>' + esc(window.App.moneyOrDash(p.price)) + '</td></tr>' +
         (low ? '<tr class="low-note-row"><td colspan="4">Kam Stock Notice — ' + esc(b.name) + ' mein sirf ' + qty + ' bacha hai (limit: ' + (lim == null ? '—' : lim) + ')</td></tr>' : '');
     }).join('');
     card.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Stock</th><th>Price</th></tr></thead><tbody>' + rows + '</tbody></table></div>'));
@@ -201,6 +269,29 @@ function renderStock(container) {
   });
 
   container.appendChild(wrap);
+}
+
+// v2.2.0 (I4): Low-stock list ka print-friendly A4 view — Print /
+// Save as PDF dono yahi se; PDF ke liye print dialog mein
+// "Save as PDF" chunein (reports.js wala pattern, web P2-9 jaisa).
+function renderLowStockPrint(container) {
+  container.innerHTML = '';
+  const lowList = DB.listLowStock ? DB.listLowStock() : [];
+  const today = new Date().toISOString().slice(0, 10);
+  const wrap = el('<div class="low-print"></div>');
+  wrap.appendChild(el('<div class="no-print btn-row"><button type="button" class="btn btn-primary" id="low-print-btn">Print / Save as PDF</button>' +
+    '<button type="button" class="btn" id="low-print-back">← Wapas Stock</button></div>'));
+  wrap.appendChild(el('<h1>Sahara Bakers — Low Stock List</h1>'));
+  wrap.appendChild(el('<p class="muted">Date: ' + today + ' · Warehouse (Godown) · ' + lowList.length + ' items kam ya khatam hain</p>'));
+  if (lowList.length === 0) {
+    wrap.appendChild(el('<p>Sab items ki stock theek hai — koi low-stock item nahi.</p>'));
+  } else {
+    const rows = lowList.map((r) => '<tr><td><b>' + esc(r.name) + '</b>' + (r.dualDisplay ? '<br><span class="muted">' + esc(r.dualDisplay) + '</span>' : '') + '</td><td>' + esc(r.unit || '') + '</td><td><b>' + r.balance + '</b></td><td>' + (r.limit == null ? '—' : r.limit) + '</td><td>' + (r.state === 'out' ? 'Khatam' : 'Kam Stock') + '</td></tr>').join('');
+    wrap.appendChild(el('<div class="table-wrap"><table><thead><tr><th>Item</th><th>Unit</th><th>Have</th><th>Limit</th><th>Haalat</th></tr></thead><tbody>' + rows + '</tbody></table></div>'));
+  }
+  container.appendChild(wrap);
+  wrap.querySelector('#low-print-btn').addEventListener('click', () => { window.print(); });
+  wrap.querySelector('#low-print-back').addEventListener('click', () => renderStock(container));
 }
 
 window.Screens.stockio = renderStockIO;

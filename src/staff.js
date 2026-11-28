@@ -10,9 +10,23 @@
  *   DB.markAttendance({staffId, day, status, recordedBy})
  * There is NO DB.updateStaff in the freeze, so Edit below mutates the
  * row in place with the same validation addStaff applies (name
- * required, role must be one of the four) — the same in-place pattern
+ * required, role free-text, max 40 chars) — the same in-place pattern
  * products.js uses for item edits. If Worker A adds DB.updateStaff,
  * swap the edit save to it.
+ *
+ * v2.2.0 (Worker E):
+ *   T1 — Custom staff roles: role picker mein 4 presets
+ *   (DB.STAFF_ROLES) + "Custom…" free-text role (DB.addStaff koi bhi
+ *   role accept karta hai, max 40 chars). Roles-in-use list neeche
+ *   dikhti hai. Cashier picker (cashierOptions) sirf role 'Cashier'
+ *   wale active staff deta hai — custom roles use nahi torti.
+ *   T2 — Attendance ab aik poora tab hai (Staff List | Attendance):
+ *   date picker, per-staff Present/Absent (DB.markAttendance — aik
+ *   staff, aik din, aik row; dobara mark karne se update hoti hai),
+ *   din ka summary (present / absent / baaqi) aur "Sab Present".
+ *   Attendance ka table DB mein pehle se tha (staffAttendance) —
+ *   naya table nahi banaya, maujooda UI ko tab mein badhaya gaya hai.
+ * Wrapped in an IIFE.
  * There is NO staff photo store on desktop (imageBlobKey stays null) —
  * web photos live in blobs; desktop has no blob store. Photo UI is
  * deliberately not built.
@@ -42,7 +56,7 @@ function uid(prefix) {
   return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-const STAFF_ROLES = ['Cashier', 'Rider', 'Road Side Waiter', 'Waiter'];
+const STAFF_ROLES = (DB.STAFF_ROLES && DB.STAFF_ROLES.slice()) || ['Cashier', 'Rider', 'Road Side Waiter', 'Waiter'];
 
 function todayLocal() {
   try { if (DB._todayLocal) return DB._todayLocal(); } catch (e) { /* fall through */ }
@@ -54,6 +68,14 @@ function activeStaff() {
 }
 function staffById(id) {
   return (S().staff || []).find((s) => String(s.id) === String(id));
+}
+/* T1 — roles manager: active staff mein is waqt kaun se roles use ho
+ * rahe hain, har role par kitne staff. Custom roles bhi yahan aate
+ * hain (jaisa likha gaya, waisa hi). */
+function rolesInUse() {
+  const counts = {};
+  activeStaff().forEach((s) => { const r = s.role || 'Cashier'; counts[r] = (counts[r] || 0) + 1; });
+  return Object.keys(counts).sort().map((r) => ({ role: r, count: counts[r] }));
 }
 function attendanceFor(day) {
   const map = {};
@@ -82,29 +104,43 @@ function renderStaff(container) {
     (canManage ? '<button type="button" class="btn btn-primary" id="add-staff-btn">+ New Staff</button>' : '') + '</div>'));
   wrap.appendChild(el('<p class="muted">Counter staff — Cashier, Rider, Road Side Waiter, Waiter. Ye logins nahi hain; cashier Start Shift par yahin se chuna jata hai. Staff hatane se purani sale/bill ki history nahi badalti — naam sirf picker se hat jata hai.</p>'));
 
-  // ---- Attendance (aaj ka din, koi bhi logged-in user mark kar sakta hai) ----
+  // ---- Tabs: Staff List | Attendance (T2 — v2.2.0 full tab) ----
+  const tabBar = el('<div class="staff-tabs">' +
+    '<button type="button" class="btn staff-tab active" data-tab="list">Staff List</button>' +
+    '<button type="button" class="btn staff-tab" data-tab="att">Attendance — Haazri</button></div>');
+  wrap.appendChild(tabBar);
+  const listPanel = el('<div id="staff-tab-list"></div>');
+  const attPanel = el('<div id="staff-tab-att" hidden></div>');
+  wrap.appendChild(listPanel);
+  wrap.appendChild(attPanel);
+
+  // ---- Attendance tab (aaj ka din, koi bhi logged-in user mark kar sakta hai) ----
   const attCard = el('<div class="card"><h2>Attendance — Haazri</h2></div>');
   const dayRow = el('<div class="pos-search-row"><label style="align-self:center"><b>Din</b></label>' +
     '<input id="staff-att-day" class="input" type="date" value="' + esc(currentDay) + '" style="max-width:200px">' +
-    '<span class="muted" id="staff-att-count"></span></div>');
+    '<span class="muted" id="staff-att-count"></span>' +
+    '<button type="button" class="btn btn-sm" id="staff-att-all-present">Sab Present</button></div>');
   attCard.appendChild(dayRow);
   const attWrap = el('<div id="staff-att-wrap"></div>');
   attCard.appendChild(attWrap);
-  wrap.appendChild(attCard);
+  attPanel.appendChild(attCard);
 
-  // ---- Staff list ----
+  // ---- Staff list tab ----
   const listCard = el('<div class="card"><h2>Staff List</h2></div>');
+  const rolesWrap = el('<div id="staff-roles-wrap"></div>');
+  listCard.appendChild(rolesWrap);
   const listWrap = el('<div id="staff-list-wrap"></div>');
   listCard.appendChild(listWrap);
-  wrap.appendChild(listCard);
+  listPanel.appendChild(listCard);
 
   function drawAttendance() {
     const marks = attendanceFor(currentDay);
     const list = activeStaff();
     const present = list.filter((s) => marks[String(s.id)] === 'present').length;
     const absent = list.filter((s) => marks[String(s.id)] === 'absent').length;
+    const unmarked = list.length - present - absent;
     const countEl = dayRow.querySelector('#staff-att-count');
-    if (countEl) countEl.textContent = list.length + ' active staff — ' + present + ' present, ' + absent + ' absent (' + currentDay + ')';
+    if (countEl) countEl.textContent = list.length + ' active staff — ' + present + ' present, ' + absent + ' absent, ' + unmarked + ' baaqi (' + currentDay + ')';
     attWrap.innerHTML = '';
     if (list.length === 0) {
       attWrap.appendChild(el('<p class="muted">Abhi koi staff nahi — neeche se add karein.</p>'));
@@ -139,6 +175,9 @@ function renderStaff(container) {
   }
 
   function drawList() {
+    const roles = rolesInUse();
+    rolesWrap.innerHTML = roles.length === 0 ? '' :
+      '<p class="muted" style="margin:0 0 10px">Roles in use: ' + roles.map((r) => '<span class="role-chip">' + esc(r.role) + ' (' + r.count + ')</span>').join(' ') + '</p>';
     const list = (S().staff || []).slice().sort((a, b) => Number(a.id) - Number(b.id));
     const active = list.filter((s) => s.active !== 0 && s.active !== false);
     const removed = list.filter((s) => s.active === 0 || s.active === false);
@@ -190,13 +229,22 @@ function renderStaff(container) {
     bodyEl.innerHTML = '';
     const form = el('<form></form>');
     const nameIn = el('<input id="sf-name" class="input" type="text" required maxlength="80" value="' + esc(member ? (member.name || '') : '') + '" placeholder="Staff ka naam">');
+    const isCustomRole = !!(member && member.role && STAFF_ROLES.indexOf(member.role) === -1);
     const roleSel = el('<select id="sf-role" class="input">' + STAFF_ROLES.map((r) =>
       '<option value="' + esc(r) + '"' + (member && member.role === r ? ' selected' : (!member && r === 'Cashier' ? ' selected' : '')) + '>' + esc(r) + '</option>'
-    ).join('') + '</select>');
+    ).join('') + '<option value="__custom"' + (isCustomRole ? ' selected' : '') + '>Custom… (apna role likhein)</option></select>');
+    // T1 — custom role free text (max 40 haroof, DB.addStaff jaisa
+    // likha ho waisa hi store karta hai). Edit par purana custom
+    // role yahin wapas aata hai.
+    const customRoleIn = el('<input id="sf-role-custom" class="input" type="text" maxlength="40" value="' + esc(isCustomRole ? (member.role || '') : '') + '" placeholder="Custom role likhein (max 40 haroof)" style="margin-top:6px' + (isCustomRole ? '' : ';display:none') + '">');
+    roleSel.addEventListener('change', () => {
+      customRoleIn.style.display = roleSel.value === '__custom' ? '' : 'none';
+      if (roleSel.value === '__custom') customRoleIn.focus();
+    });
     const phoneIn = el('<input id="sf-phone" class="input" type="text" maxlength="30" value="' + esc(member ? (member.phone || '') : '') + '" placeholder="Phone (optional)">');
     const nicIn = el('<input id="sf-nic" class="input" type="text" maxlength="30" value="' + esc(member ? (member.nic || '') : '') + '" placeholder="NIC (optional)">');
     form.appendChild(el('<label>Name *</label>')); form.appendChild(nameIn);
-    form.appendChild(el('<label>Role</label>')); form.appendChild(roleSel);
+    form.appendChild(el('<label>Role</label>')); form.appendChild(roleSel); form.appendChild(customRoleIn);
     form.appendChild(el('<label>Phone</label>')); form.appendChild(phoneIn);
     form.appendChild(el('<label>NIC (optional)</label>')); form.appendChild(nicIn);
     form.appendChild(el('<p class="muted">Staff logins nahi hain — ye sirf cashier picker, bill aur report ke liye naam hai. Photo desktop par nahi rakhi jati.</p>'));
@@ -207,11 +255,12 @@ function renderStaff(container) {
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const name = nameIn.value.trim();
-      const role = roleSel.value;
+      const role = roleSel.value === '__custom' ? customRoleIn.value.trim() : roleSel.value;
       const phone = phoneIn.value.trim();
       const nic = nicIn.value.trim() || null;
       if (!name) { notify('Issue — Staff ka naam zaroori hai', 'error'); return; }
-      if (STAFF_ROLES.indexOf(role) === -1) { notify('Issue — Staff role durust chunein (Cashier / Rider / Road Side Waiter / Waiter)', 'error'); return; }
+      if (!role) { notify('Issue — Role likhein ya chunein (Custom role khaali nahi ho sakta)', 'error'); return; }
+      if (role.length > 40) { notify('Issue — Staff role 40 characters se zyada nahi ho sakta', 'error'); return; }
       if (isNew) {
         const res = DB.addStaff ? DB.addStaff({ name, role, phone, nic, clientRef: uid('staff') }) : { ok: false, message: 'Staff add available nahi hai' };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Staff add nahi ho saka'), 'error'); return; }
@@ -249,6 +298,33 @@ function renderStaff(container) {
     currentDay = v;
     drawAttendance();
   });
+  // T2 — "Sab Present": saare active staff aik saath Present.
+  const allPresentBtn = dayRow.querySelector('#staff-att-all-present');
+  if (allPresentBtn) allPresentBtn.addEventListener('click', () => {
+    const list = activeStaff();
+    if (list.length === 0) { notify('Issue — Abhi koi staff nahi', 'error'); return; }
+    let done = 0;
+    list.forEach((s) => {
+      const res = DB.markAttendance ? DB.markAttendance({
+        staffId: s.id, day: currentDay, status: 'present',
+        recordedBy: window.App.user ? window.App.user.name : '',
+      }) : { ok: false };
+      if (res.ok) done++;
+    });
+    if (done === 0) { notify('Issue — Attendance mark nahi ho saki', 'error'); return; }
+    window.App.save();
+    notify('Ho Gaya ✓ — ' + done + ' staff Present mark ho gaye (' + currentDay + ')', 'success');
+    drawAttendance();
+  });
+  // T2 — tab switching (Staff List | Attendance).
+  tabBar.querySelectorAll('.staff-tab').forEach((b) => b.addEventListener('click', () => {
+    tabBar.querySelectorAll('.staff-tab').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    const tab = b.getAttribute('data-tab');
+    listPanel.hidden = tab !== 'list';
+    attPanel.hidden = tab !== 'att';
+    if (tab === 'att') drawAttendance(); else drawList();
+  }));
   const addBtn = wrap.querySelector('#add-staff-btn');
   if (addBtn) addBtn.addEventListener('click', () => openStaffForm(null));
   const closeBtn = document.getElementById('item-form-x');
@@ -265,6 +341,7 @@ function renderStaff(container) {
 renderStaff.cashierOptions = cashierOptions;
 renderStaff.activeStaff = activeStaff;
 renderStaff.roles = STAFF_ROLES;
+renderStaff.rolesInUse = rolesInUse;
 window.Screens.staff = renderStaff;
 window.Screens.Staff = renderStaff;
 })();

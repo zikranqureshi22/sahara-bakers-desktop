@@ -4340,7 +4340,18 @@
     "kotEnabled": true,
     "kotRemarks": true,
     "backupFormatVersion": 2,
-    "v210Migrated": true
+    "v210Migrated": true,
+    "splitKot": false,
+    "kotStations": [],
+    "kotPrinterName": "",
+    "billPrinterName": "",
+    "savedPrinters": [],
+    "printerTestedAt": null,
+    "kotSeq": {},
+    "kotNetworkHost": "",
+    "kotNetworkPort": 9100,
+    "kotNetworkEnabled": false,
+    "v220Migrated": true
   },
   "sales": [],
   "saleLines": [],
@@ -4355,5 +4366,48 @@
   "batches": [],
   "wastage": [],
   "expenses": [],
-  "recipes": []
+  "recipes": [],
+  "dealComponents": [],
+  "expenseCategories": [
+    {
+      "id": 1,
+      "name": "Kiraya",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 2,
+      "name": "Bijli",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 3,
+      "name": "Gas",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 4,
+      "name": "Tankhwah",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 5,
+      "name": "Kharidari",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 6,
+      "name": "Marammat",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 7,
+      "name": "Transport",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    },
+    {
+      "id": 8,
+      "name": "Mutafarriq",
+      "createdAt": "2026-11-28T00:00:00.000Z"
+    }
+  ]
 }

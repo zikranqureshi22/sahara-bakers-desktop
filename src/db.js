@@ -1,4 +1,4 @@
-// Sahara Bakers — database layer (v2.1.0).
+// Sahara Bakers — database layer (v2.2.0).
 //
 // Single local JSON store, copied from the RARA POS v1.1.9 hardening
 // (the 2026-11-15 data-loss lesson). In Electron the data file lives in
@@ -45,10 +45,13 @@
 //   + v2.1.0: sales, saleLines, heldOrders, khataCustomers, khataPayments,
 //   shifts, staff, staffAttendance, shiftExpenses, deletedSales, batches,
 //   wastage, expenses, recipes
+//   + v2.2.0: dealComponents, expenseCategories
 // Product: {id, name, price, purchasePrice, costPrice (production-only,
 // null until a production sets it), category, type ('raw' |
 // 'finished'), unit, sku, barcode, lowThreshold, status, image,
-// expiryTracked (default false), stock, branchStocks:[{branchId, qty}]}. A branchStocks row whose
+// expiryTracked (default false), stock, branchStocks:[{branchId, qty}],
+// purchaseUnit, usageUnit, conversionFactor (v2.2.0 I2 — null = unit
+// hi kharid/istemaal unit hai, factor 1)}. A branchStocks row whose
 // branchId is DB.WAREHOUSE_ID ('warehouse') is warehouse stock;
 // rows with a numeric branchId are that branch's stock. Prices are
 // null until the user enters them in-app — never invented.
@@ -117,6 +120,9 @@ function emptyState() {
     wastage: [],
     expenses: [],
     recipes: [],
+    // v2.2.0 — deal components (D1) + expense categories (E1).
+    dealComponents: [],
+    expenseCategories: [],
     // PIN brute-force protection: per-username
     // { attempts, lockedUntil } — persisted here so restarting the app
     // does NOT reset the counter or the lock.
@@ -139,7 +145,21 @@ function emptyState() {
       kotEnabled: true,
       kotRemarks: true,
       backupFormatVersion: 2,
-      v210Migrated: false
+      v210Migrated: false,
+      // v2.2.0 settings (defaults; see the v2.2.0 freeze doc §2).
+      // splitKot + kotStations: Split KOT (P-4) — station = {id, name,
+      // categories:[...], printerName:''}; kotPrinterName /
+      // billPrinterName: printer picker (P-1); savedPrinters: naam ki
+      // list; printerTestedAt: aakhri Test Print (P-2); kotSeq:
+      // per-table incremental KOT numbering (P2-6).
+      splitKot: false,
+      kotStations: [],
+      kotPrinterName: '',
+      billPrinterName: '',
+      savedPrinters: [],
+      printerTestedAt: null,
+      kotSeq: {},
+      v220Migrated: false
     }
   };
 }
@@ -156,6 +176,12 @@ const DB = {
   // elsewhere; always use DB.WAREHOUSE_ID.
   WAREHOUSE_ID: 'warehouse',
   WAREHOUSE_NAME: 'Warehouse',
+  // v2.2.0 (E1): web default expense categories — seeded ONLY when
+  // the expenseCategories table is empty (migration + ensure).
+  DEFAULT_EXPENSE_CATEGORIES: ['Kiraya', 'Bijli', 'Gas', 'Tankhwah', 'Kharidari', 'Marammat', 'Transport', 'Mutafarriq'],
+  // v2.2.0 (T1): the 4 staff-role presets. addStaff also accepts any
+  // free-text custom role (max 40 chars) — presets are UI shortcuts.
+  STAFF_ROLES: ['Cashier', 'Rider', 'Road Side Waiter', 'Waiter'],
   // Set by load(): true when the data was recovered from a backup/seed.
   recoveredFromBackup: false,
   loadError: null,
@@ -210,7 +236,8 @@ const DB = {
     ['transfers', 'productions', 'purchases', 'purchaseLines',
       'sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments',
       'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales',
-      'batches', 'wastage', 'expenses', 'recipes'].forEach((coll) => {
+      'batches', 'wastage', 'expenses', 'recipes',
+      'dealComponents', 'expenseCategories'].forEach((coll) => {
       (st[coll] || []).forEach((r) => trackMax(coll, r.id));
     });
     this.indexes = idx;
@@ -567,6 +594,81 @@ const DB = {
         if (changed) { this.buildIndexes(); try { this.save(); } catch (e) { /* migration lives in memory until the next save */ } }
       } catch (e) { /* a failed migration must never block loading */ }
     }
+    // v2.2.0 migration (flag-guarded by settings.v220Migrated, runs
+    // exactly once on a v2.1.0 data file, never again). Fresh v2.2.0
+    // seeds already carry the flag as true, so this is a no-op there.
+    // A SAFETY BACKUP is taken FIRST (only when the file holds
+    // products, same rule as v210 — an empty state writes no backup).
+    //   (a) New tables dealComponents + expenseCategories created as
+    //       [] when missing. Expense categories are SEEDED with the
+    //       8 web defaults (Kiraya, Bijli, Gas, Tankhwah, Kharidari,
+    //       Marammat, Transport, Mutafarriq) ONLY when the table is
+    //       empty — a list the user emptied on purpose stays empty
+    //       on later loads because the flag is set (same rule as the
+    //       web ensureExpenseCategories: seed only when empty).
+    //   (b) Missing settings keys filled with defaults (splitKot,
+    //       kotStations, kotPrinterName, billPrinterName,
+    //       savedPrinters, printerTestedAt, kotSeq); existing
+    //       settings are never changed.
+    //   (c) Missing fields filled on EXISTING rows only (never a
+    //       value overwritten): products get purchaseUnit/usageUnit/
+    //       conversionFactor = null; sales get discountType 'flat',
+    //       discountPercent null, saveKotNoPrint false; heldOrders
+    //       get saveKotNoPrint false; deletedSales get reason '';
+    //       expenses get categoryId null, category '', shiftId null.
+    //   (d) No row is ever overwritten — name/price/stock/photo/PIN
+    //       untouched; no live transactions are seeded.
+    if (!this.state.settings || !this.state.settings.v220Migrated) {
+      try {
+        if ((this.state.products || []).length > 0) {
+          try { this.backup(); } catch (e) { /* safety backup is best-effort */ }
+        }
+        let changed = false;
+        const NEW_TABLES_220 = ['dealComponents', 'expenseCategories'];
+        NEW_TABLES_220.forEach((t) => {
+          if (!Array.isArray(this.state[t])) { this.state[t] = []; changed = true; }
+        });
+        if ((this.state.expenseCategories || []).length === 0) {
+          this.state.expenseCategories = this.DEFAULT_EXPENSE_CATEGORIES.map((name, i) => ({
+            id: i + 1, name, createdAt: new Date().toISOString()
+          }));
+          changed = true;
+        }
+        (this.state.products || []).forEach((p) => {
+          if (p.purchaseUnit === undefined) { p.purchaseUnit = null; changed = true; }
+          if (p.usageUnit === undefined) { p.usageUnit = null; changed = true; }
+          if (p.conversionFactor === undefined) { p.conversionFactor = null; changed = true; }
+        });
+        (this.state.sales || []).forEach((s) => {
+          if (s.discountType === undefined) { s.discountType = 'flat'; changed = true; }
+          if (s.discountPercent === undefined) { s.discountPercent = null; changed = true; }
+          if (s.saveKotNoPrint === undefined) { s.saveKotNoPrint = false; changed = true; }
+        });
+        (this.state.heldOrders || []).forEach((h) => {
+          if (h.saveKotNoPrint === undefined) { h.saveKotNoPrint = false; changed = true; }
+        });
+        (this.state.deletedSales || []).forEach((d) => {
+          if (d.reason === undefined) { d.reason = ''; changed = true; }
+        });
+        (this.state.expenses || []).forEach((e) => {
+          if (e.categoryId === undefined) { e.categoryId = null; changed = true; }
+          if (e.category === undefined) { e.category = ''; changed = true; }
+          if (e.shiftId === undefined) { e.shiftId = null; changed = true; }
+        });
+        if (!this.state.settings) this.state.settings = {};
+        const s220 = this.state.settings;
+        const fill220 = (k, v) => { if (s220[k] == null) { s220[k] = v; changed = true; } };
+        fill220('splitKot', false);
+        fill220('kotStations', []);
+        fill220('kotPrinterName', '');
+        fill220('billPrinterName', '');
+        fill220('savedPrinters', []);
+        fill220('printerTestedAt', null);
+        fill220('kotSeq', {});
+        s220.v220Migrated = true;
+        if (changed) { this.buildIndexes(); try { this.save(); } catch (e) { /* migration lives in memory until the next save */ } }
+      } catch (e) { /* a failed migration must never block loading */ }
+    }
     // Field defaults for older rows (idempotent, runs every load):
     // products without expiryTracked behave as not tracked, and
     // without costPrice as "no production cost yet". No row is ever
@@ -574,6 +676,26 @@ const DB = {
     (this.state.products || []).forEach((p) => {
       if (p.expiryTracked == null) p.expiryTracked = false;
       if (p.costPrice === undefined) p.costPrice = null;
+      if (p.purchaseUnit === undefined) p.purchaseUnit = null;
+      if (p.usageUnit === undefined) p.usageUnit = null;
+      if (p.conversionFactor === undefined) p.conversionFactor = null;
+    });
+    // v2.2.0 field defaults (same rule: fill only when missing).
+    (this.state.sales || []).forEach((s) => {
+      if (s.discountType === undefined) s.discountType = 'flat';
+      if (s.discountPercent === undefined) s.discountPercent = null;
+      if (s.saveKotNoPrint === undefined) s.saveKotNoPrint = false;
+    });
+    (this.state.heldOrders || []).forEach((h) => {
+      if (h.saveKotNoPrint === undefined) h.saveKotNoPrint = false;
+    });
+    (this.state.deletedSales || []).forEach((d) => {
+      if (d.reason === undefined) d.reason = '';
+    });
+    (this.state.expenses || []).forEach((e) => {
+      if (e.categoryId === undefined) e.categoryId = null;
+      if (e.category === undefined) e.category = '';
+      if (e.shiftId === undefined) e.shiftId = null;
     });
     // Settings defaults for older data files.
     if (!this.state.settings) this.state.settings = {};
@@ -587,6 +709,15 @@ const DB = {
     if (this.state.settings.kotEnabled == null) this.state.settings.kotEnabled = true;
     if (this.state.settings.kotRemarks == null) this.state.settings.kotRemarks = true;
     if (this.state.settings.backupFormatVersion == null) this.state.settings.backupFormatVersion = 2;
+    if (this.state.settings.splitKot == null) this.state.settings.splitKot = false;
+    if (!Array.isArray(this.state.settings.kotStations)) this.state.settings.kotStations = [];
+    if (this.state.settings.kotPrinterName == null) this.state.settings.kotPrinterName = '';
+    if (this.state.settings.billPrinterName == null) this.state.settings.billPrinterName = '';
+    if (!Array.isArray(this.state.settings.savedPrinters)) this.state.settings.savedPrinters = [];
+    if (this.state.settings.printerTestedAt === undefined) this.state.settings.printerTestedAt = null;
+    if (this.state.settings.kotSeq == null || typeof this.state.settings.kotSeq !== 'object') this.state.settings.kotSeq = {};
+    if (!Array.isArray(this.state.dealComponents)) this.state.dealComponents = [];
+    if (!Array.isArray(this.state.expenseCategories)) this.state.expenseCategories = [];
     this.buildIndexes();
     return this.state;
   },
@@ -1215,11 +1346,23 @@ const DB = {
     delete clean.id;
     delete clean.stock;
     delete clean.branchStocks;
-    const allowed = ['name', 'price', 'category', 'type', 'unit', 'sku', 'barcode', 'lowThreshold', 'status', 'image', 'expiryTracked'];
+    const allowed = ['name', 'price', 'category', 'type', 'unit', 'sku', 'barcode', 'lowThreshold', 'status', 'image', 'expiryTracked',
+      // v2.2.0 (I2): purchase→usage unit pair. purchaseUnit/usageUnit
+      // are free text (max 30 chars); conversionFactor is > 0 or null
+      // (null = 1). purchasePrice/costPrice are still always dropped.
+      'purchaseUnit', 'usageUnit', 'conversionFactor'];
     const next = {};
     allowed.forEach((k) => { if (clean[k] !== undefined) next[k] = clean[k]; });
     if (next.name != null && String(next.name).trim() === '') return { ok: false, message: 'Item ka naam khaali nahi ho sakta.' };
     if (next.price != null && (isNaN(Number(next.price)) || Number(next.price) < 0)) return { ok: false, message: 'Price durust likhein (0 ya zyada).' };
+    if (next.purchaseUnit != null && String(next.purchaseUnit).length > 30) return { ok: false, message: 'Purchase unit 30 characters se zyada nahi ho sakti.' };
+    if (next.usageUnit != null && String(next.usageUnit).length > 30) return { ok: false, message: 'Usage unit 30 characters se zyada nahi ho sakti.' };
+    if (next.conversionFactor != null && (isNaN(Number(next.conversionFactor)) || Number(next.conversionFactor) <= 0 || Number(next.conversionFactor) > 1000000)) {
+      return { ok: false, message: 'Conversion factor 0 se zyada hona chahiye (ya khaali).' };
+    }
+    if (next.purchaseUnit != null) next.purchaseUnit = String(next.purchaseUnit).trim() || null;
+    if (next.usageUnit != null) next.usageUnit = String(next.usageUnit).trim() || null;
+    if (next.conversionFactor != null) next.conversionFactor = Number(next.conversionFactor);
     const uniq = this.checkUniqueness('products', Object.assign({}, product, next), product.id);
     if (!uniq.ok) return uniq;
     Object.assign(product, next);
@@ -1336,6 +1479,12 @@ const DB = {
     });
     const expensesTotal = (this.state.shiftExpenses || [])
       .filter((e) => String(e.shiftId) === String(shift.id))
+      .reduce((a, e) => a + (Number(e.amount) || 0), 0)
+      // v2.2.0 (E5): godown expenses jo is shift se linked hain
+      // (expenses.shiftId) bhi Close Shift ki Expenses line mein
+      // ginte hain — web shiftExpensesTotal ki tarah.
+      + (this.state.expenses || [])
+      .filter((e) => e.shiftId != null && String(e.shiftId) === String(shift.id))
       .reduce((a, e) => a + (Number(e.amount) || 0), 0);
     const expectedDrawer = (Number(shift.openingBalance) || 0) + cashSales - expensesTotal + deposit - withdrawal;
     const closing = {
@@ -1392,9 +1541,12 @@ const DB = {
   // Counter sale, as ONE validated transaction.
   //   createSale({ lines: [{productId, qty}], orderType, tableNo,
   //     branchId (null = warehouse counter), paymentMethod, customerId,
-  //     discount, deliveryCharges, serviceCharge, amountPaid, clientRef,
-  //     shiftId, cashierId, cashierName, note, recordedBy, occurredAt })
-  // Rules (web v53): an OPEN SHIFT is required — a sale with no open
+  //     discount, discountType ('flat'|'percent', default 'flat'),
+  //     discountPercent (0-100, only for 'percent'), deliveryCharges,
+  //     serviceCharge, amountPaid, clientRef,
+  //     shiftId, cashierId, cashierName, note, recordedBy, occurredAt,
+  //     saveKotNoPrint (v2.2.0 P2-2 — KOT save ho, print na ho) })
+  // Rules (web v53 + v58): an OPEN SHIFT is required — a sale with no open
   // shift is rejected; every line must have a sale price (an unpriced
   // item rejects the whole sale, nothing is cut); stock is deducted
   // at the sale location (branchId, or the Warehouse when null) and
@@ -1405,6 +1557,18 @@ const DB = {
   // stamped from items.price at sale time. Khata sales need an
   // existing khata customer; their unpaid rest is the balance due.
   // total = subtotal - discount + deliveryCharges + serviceCharge.
+  // % discount (v2.2.0 Q3, web P2-13): discountType 'percent' ho to
+  // discount = Math.round(subtotal × discountPercent / 100) aur
+  // discountPercent sale par stamp hota hai; 'flat' par bheji hui Rs
+  // raqam hi lagti hai (purana tareeqa bilkul waisa hi) aur
+  // discountPercent null rehta hai.
+  // Deal components (v2.2.0 D1, web P1-1): Deals-category line ke
+  // 'inventory' components selling location se kat te hain (aggregate
+  // need pehle check hoti hai — koi hissa kam ho to poori sale rukti
+  // hai, aadhi sale kabhi nahi hoti). 'menu'/'custom' components
+  // stock nahi kaatte. Inventory katauti ki movement ka reason bhi
+  // 'Sale SL-…' se shuru hota hai aur reference bill no hota hai,
+  // is liye void/delete par wo stock khud wapas aa jata hai.
   // serviceCharge: when not passed, it is computed from
   // settings.posServiceCharge (flat Rs, or % of subtotal).
   // Returns { ok: true, sale, billNo } or { ok: false, message }.
@@ -1465,7 +1629,30 @@ const DB = {
         availableBefore: avail, picks });
     }
     const subtotal = checked.reduce((a, l) => a + l.lineTotal, 0);
-    const discount = Math.max(0, Number((opts && opts.discount) || 0));
+    // v2.2.0 (D1): deal inventory needs — validate BEFORE any stock moves.
+    const dealNeeds = this.dealComponentNeeds(checked);
+    if (!dealNeeds.ok) return dealNeeds;
+    for (const need of dealNeeds.needs) {
+      const raw = this.productById(need.refItemId);
+      const avail = this.stockOf(raw, locId);
+      if (need.quantity > avail && !(this.state.settings && this.state.settings.allowNegativeStock)) {
+        return { ok: false, message: '"' + need.dealName + '": is deal ke hisse "' + (raw && raw.name) + '" ka stock kam hai — yahan sirf ' + avail + ' ' + (raw && raw.unit || '') + ' hai, ' + need.quantity + ' ' + (raw && raw.unit || '') + ' chahiye. Pehle stock pura karein, phir sale karein. Kuch bhi kata nahi.' };
+      }
+      if (raw && raw.expiryTracked) {
+        const fefo = this.fefoPick(raw.id, locId, need.quantity);
+        if (!fefo.ok) return { ok: false, message: fefo.message };
+        need.picks = fefo.picks;
+      }
+    }
+    // v2.2.0 (Q3): % discount.
+    const discountType = (opts && opts.discountType) === 'percent' ? 'percent' : 'flat';
+    const discountPercent = discountType === 'percent' ? Number((opts && opts.discountPercent) || 0) : null;
+    if (discountType === 'percent' && (isNaN(discountPercent) || discountPercent < 0 || discountPercent > 100)) {
+      return { ok: false, message: 'Discount % 0 se 100 ke darmiyan likhein.' };
+    }
+    const discount = discountType === 'percent'
+      ? Math.round(subtotal * discountPercent / 100)
+      : Math.max(0, Number((opts && opts.discount) || 0));
     const deliveryCharges = Math.max(0, Number((opts && opts.deliveryCharges) || 0));
     let serviceCharge;
     if (opts && opts.serviceCharge != null) serviceCharge = Math.max(0, Number(opts.serviceCharge) || 0);
@@ -1488,11 +1675,13 @@ const DB = {
     const sale = {
       id, saleNo, orderType, tableNo, branchId,
       paymentMethod, customerId: customer ? customer.id : null,
-      subtotal, discount, deliveryCharges, serviceCharge, total, amountPaid,
+      subtotal, discount, discountType, discountPercent,
+      deliveryCharges, serviceCharge, total, amountPaid,
       clientRef, shiftId: shift.id, orderNo,
       cashierId: (opts && opts.cashierId) || null,
       cashierName: (opts && opts.cashierName) || '',
       voidedAt: null, voidedBy: null,
+      saveKotNoPrint: !!(opts && opts.saveKotNoPrint),
       note: (opts && opts.note) || '', recordedBy, occurredAt: now
     };
     this._ensureColl('sales').push(sale);
@@ -1511,18 +1700,36 @@ const DB = {
         reference: billNo, clientRef: clientRef ? clientRef + ':line:' + l.productId : null });
       if (l.picks) this._consumeBatches(l.picks);
     });
+    // v2.2.0 (D1): deal inventory components deduct — same bill
+    // reference, reason starts with 'Sale' so void/delete returns
+    // this stock too (see voidSale/deleteSale).
+    dealNeeds.needs.forEach((need) => {
+      const raw = this.productById(need.refItemId);
+      if (!raw) return;
+      this.setStock(raw, locId, this.stockOf(raw, locId) - need.quantity);
+      this.addMovement({ productId: raw.id, productName: raw.name, branchId: locId, qty: -need.quantity,
+        reason: 'Sale ' + billNo + ' — Deal hissa — ' + need.dealName + ' · ' + raw.name, user: recordedBy,
+        reference: billNo, clientRef: clientRef ? clientRef + ':deal:' + raw.id : null });
+      if (need.picks) this._consumeBatches(need.picks);
+    });
     return { ok: true, sale, billNo };
   },
 
   // One sale with its lines (for the bill / history screens).
-  // Returns { sale, lines: [{...line, name, unit}] } or null.
+  // Returns { sale, lines: [{...line, name, unit, components}] } or
+  // null. components (v2.2.0 D1): Deals-category line ke components,
+  // line qty se scaled — menu/custom/inventory sab bill/KOT par
+  // sub-lines ki tarah dikhte hain; baqi lines par [].
   getSaleBill(saleId) {
     const sale = (this.state.sales || []).find((s) => String(s.id) === String(saleId));
     if (!sale) return null;
     const lines = (this.state.saleLines || []).filter((l) => String(l.saleId) === String(sale.id))
       .map((l) => {
         const p = this.productById(l.itemId);
-        return Object.assign({}, l, { name: (p && p.name) || 'Item', unit: (p && p.unit) || '' });
+        const comps = (p && p.category === 'Deals') ? this.getDealComponents(l.itemId) : [];
+        return Object.assign({}, l, { name: (p && p.name) || 'Item', unit: (p && p.unit) || '',
+          components: comps.map((c) => ({ kind: c.kind, refItemId: c.refItemId, name: c.name,
+            quantity: (Number(c.quantity) || 0) * (Number(l.quantity) || 0), unit: c.unit || '' })) });
       });
     return { sale, lines };
   },
@@ -1531,7 +1738,10 @@ const DB = {
   // movements are REMOVED so the stock comes back, and the sale
   // leaves every total (Summary, Dashboard, Close Shift) and the
   // khata balance (khata is derived from non-voided sales). A
-  // voided sale cannot be voided twice.
+  // voided sale cannot be voided twice. v2.2.0 (D1): deal inventory
+  // components ki katauti bhi wapas aati hai — saleLines se finished
+  // items wapas hote hain, aur jo 'Sale …' movements sale lines mein
+  // nahi hain (deal ke raw hisse) un ki miqdaar bhi wapas hoti hai.
   // Returns { ok, sale } or { ok: false, message }.
   voidSale(saleId, user) {
     const sale = (this.state.sales || []).find((s) => String(s.id) === String(saleId));
@@ -1544,6 +1754,7 @@ const DB = {
       const product = this.productById(l.itemId);
       if (product) this.setStock(product, locId, this.stockOf(product, locId) + (Number(l.quantity) || 0));
     });
+    this._restoreDealComponentStock(billNo, new Set(lines.map((l) => String(l.itemId))));
     this.state.stockMovements = (this.state.stockMovements || []).filter((m) =>
       !(m.reference === billNo && String(m.reason || '').indexOf('Sale') === 0));
     sale.voidedAt = new Date().toISOString();
@@ -1552,15 +1763,38 @@ const DB = {
     return { ok: true, sale };
   },
 
+  // Internal (v2.2.0 D1): void/delete se pehle call hoti hai — jo
+  // 'Sale <billNo>' movements sale lines mein nahi hain (deal ke
+  // inventory/raw hisse), un ki miqdaar un ke location par wapas
+  // kar deti hai. Finished lines ka stock saleLines loop se wapas
+  // hota hai, is liye yahan sirf baqi movements restore hoti hain
+  // (double-restore nahi hota).
+  _restoreDealComponentStock(billNo, lineItemIds) {
+    (this.state.stockMovements || [])
+      .filter((m) => m.reference === billNo && String(m.reason || '').indexOf('Sale') === 0 &&
+        !lineItemIds.has(String(m.productId)))
+      .forEach((m) => {
+        const product = this.productById(m.productId);
+        if (!product) return;
+        const loc = m.branchId == null ? this.WAREHOUSE_ID : m.branchId;
+        this.setStock(product, loc, this.stockOf(product, loc) + Math.abs(Number(m.qty) || 0));
+      });
+  },
+
   // Delete a sale — OWNER ONLY. The row is removed (its lines too),
   // the stock comes back exactly like a void, and a snapshot lands
   // in deletedSales so the Summary can still show a true Deleted
-  // count. Returns { ok, deleted: { saleNo, total } } or
+  // count. v2.2.0 (P2-4): deleteSale(saleId, user, reason?) — reason
+  // (string, ya {reason} object) deletedSales row par stamp hoti hai
+  // (purani rows par ''). Deal raw stock bhi void ki tarah wapas
+  // aata hai. Returns { ok, deleted: { saleNo, total, reason } } or
   // { ok: false, message }.
-  deleteSale(saleId, user) {
+  deleteSale(saleId, user, reason) {
     if (!user || user.role !== 'Owner') return { ok: false, message: 'Sirf Owner sale delete kar sakta hai.' };
     const sale = (this.state.sales || []).find((s) => String(s.id) === String(saleId));
     if (!sale) return { ok: false, message: 'Sale nahi mili.' };
+    const reasonText = typeof reason === 'string' ? reason
+      : (reason && typeof reason.reason === 'string' ? reason.reason : '');
     const lines = (this.state.saleLines || []).filter((l) => String(l.saleId) === String(sale.id));
     if (!sale.voidedAt) {
       // Stock returns (same as a void); a voided sale's stock is
@@ -1571,6 +1805,7 @@ const DB = {
         const product = this.productById(l.itemId);
         if (product) this.setStock(product, locId, this.stockOf(product, locId) + (Number(l.quantity) || 0));
       });
+      this._restoreDealComponentStock(billNo, new Set(lines.map((l) => String(l.itemId))));
       this.state.stockMovements = (this.state.stockMovements || []).filter((m) =>
         !(m.reference === billNo && String(m.reason || '').indexOf('Sale') === 0));
     }
@@ -1582,6 +1817,7 @@ const DB = {
       orderType: sale.orderType,
       paymentMethod: sale.paymentMethod,
       total: sale.total,
+      reason: String(reasonText || '').trim(),
       deletedBy: user.name || user.username || '',
       occurredAt: sale.occurredAt,
       deletedAt: new Date().toISOString(),
@@ -1591,13 +1827,14 @@ const DB = {
     this.state.sales = (this.state.sales || []).filter((s) => String(s.id) !== String(sale.id));
     this.state.saleLines = (this.state.saleLines || []).filter((l) => String(l.saleId) !== String(sale.id));
     this.buildIndexes();
-    return { ok: true, deleted: { saleNo: sale.saleNo, total: sale.total } };
+    return { ok: true, deleted: { saleNo: sale.saleNo, total: sale.total, reason: String(reasonText || '').trim() } };
   },
 
   /* ================= v2.1.0 — hold orders & tables ================= */
   // Park a cart: lines are stored as JSON [{itemId, quantity}] with
   // NO prices — on resume the cart uses each item's CURRENT price.
-  // Returns { ok, heldOrder } or { ok: false, message }.
+  // v2.2.0 (P2-2): opts.saveKotNoPrint (default false) — KOT save
+  // ho, print na ho. Returns { ok, heldOrder } or { ok: false, message }.
   holdOrder(opts) {
     const lines = (opts && Array.isArray(opts.lines)) ? opts.lines : [];
     if (lines.length === 0) return { ok: false, message: 'Pehle cart mein kam az kam aik item add karein.' };
@@ -1613,12 +1850,27 @@ const DB = {
       branchId: (opts && opts.branchId != null) ? opts.branchId : null,
       linesJson: JSON.stringify(lines.map((l) => ({ itemId: l.itemId, quantity: Number(l.qty) || 0 }))),
       note: (opts && opts.note) || '',
+      saveKotNoPrint: !!(opts && opts.saveKotNoPrint),
       recordedBy: (opts && opts.recordedBy) || '',
       createdAt: new Date().toISOString()
     };
     this._ensureColl('heldOrders').push(held);
     this._noteId('heldOrders', held.id);
     return { ok: true, heldOrder: held };
+  },
+  // v2.2.0 (P2-2): held order par "Save KOT No Print" flag badlein.
+  setHeldOrderKotNoPrint(heldId, flag) {
+    const held = (this.state.heldOrders || []).find((h) => String(h.id) === String(heldId));
+    if (!held) return { ok: false, message: 'Hold order nahi mila.' };
+    held.saveKotNoPrint = !!flag;
+    return { ok: true, heldOrder: held };
+  },
+  // v2.2.0 (P2-2): sale par "Save KOT No Print" flag badlein.
+  setSaleKotNoPrint(saleId, flag) {
+    const sale = (this.state.sales || []).find((s) => String(s.id) === String(saleId));
+    if (!sale) return { ok: false, message: 'Sale nahi mili.' };
+    sale.saveKotNoPrint = !!flag;
+    return { ok: true, sale };
   },
   // Resume a held order: the cart is rebuilt from CURRENT prices.
   // Returns { ok, cart } or { ok: false, message }.
@@ -1633,7 +1885,7 @@ const DB = {
         unit: (p && p.unit) || '', unitPrice: p ? p.price : null };
     });
     return { ok: true, cart: { orderType: held.orderType, tableNo: held.tableNo,
-      branchId: held.branchId, note: held.note, lines } };
+      branchId: held.branchId, note: held.note, saveKotNoPrint: !!held.saveKotNoPrint, lines } };
   },
   deleteHoldOrder(heldId) {
     const before = (this.state.heldOrders || []).length;
@@ -1715,13 +1967,14 @@ const DB = {
 
   /* ================= v2.1.0 — staff ================= */
   // POS staff (NOT logins — just names for the cashier picker, bills
-  // and reports). Roles: Cashier | Rider | Road Side Waiter | Waiter.
+  // and reports). Roles: the 4 presets (Cashier | Rider |
+  // Road Side Waiter | Waiter) OR any custom free-text role
+  // (v2.2.0 T1, web P2-7 — max 40 chars, stored as written).
   addStaff(opts) {
     const name = String((opts && opts.name) || '').trim();
     if (!name) return { ok: false, message: 'Staff ka naam zaroori hai.' };
-    const roles = ['Cashier', 'Rider', 'Road Side Waiter', 'Waiter'];
-    const role = (opts && opts.role) || 'Cashier';
-    if (roles.indexOf(role) === -1) return { ok: false, message: 'Staff role durust chunein (Cashier / Rider / Road Side Waiter / Waiter).' };
+    const role = String((opts && opts.role) || 'Cashier').trim() || 'Cashier';
+    if (role.length > 40) return { ok: false, message: 'Staff role 40 characters se zyada nahi ho sakta.' };
     const clientRef = (opts && opts.clientRef) || null;
     if (clientRef) {
       const prev = (this.state.staff || []).find((s) => s.clientRef === clientRef);
@@ -1929,14 +2182,40 @@ const DB = {
     return (this.state.purchases || []).filter((p) => String(p.supplierId) === String(supplierId));
   },
   // Godown expense (separate from shift expenses).
+  // v2.2.0 (E1/E4/E5): opts.categoryId (expenseCategories row, must
+  // exist) ya opts.category (category NAME, free text) — categoryId
+  // diya ho to naam us se snapshot hota hai; naam diya ho aur wo
+  // maujooda category se milta ho to categoryId bhi lag jata hai.
+  // opts.shiftId: POS shift se linked expense (Close Shift ki
+  // Expenses line mein ginta hai). occurredAt: backdated entry
+  // (pehle se tha — verify: addExpense hamesha se occurredAt leta
+  // hai; na diya ho to abhi ka waqt lagta hai).
   addExpense(opts) {
     const head = String((opts && opts.head) || '').trim();
     if (!head) return { ok: false, message: 'Kharch ka head zaroori hai.' };
     const amount = Number(opts && opts.amount) || 0;
     if (!amount || amount <= 0) return { ok: false, message: 'Raqam durust likhein (0 se zyada).' };
+    let categoryId = null, category = '';
+    if (opts && opts.categoryId != null) {
+      const cat = (this.state.expenseCategories || []).find((c) => String(c.id) === String(opts.categoryId));
+      if (!cat) return { ok: false, message: 'Expense category nahi mili.' };
+      categoryId = cat.id;
+      category = cat.name;
+    } else if (opts && opts.category != null && String(opts.category).trim() !== '') {
+      category = String(opts.category).trim().slice(0, 60);
+      const cat = (this.state.expenseCategories || []).find((c) => c.name.toLowerCase() === category.toLowerCase());
+      if (cat) categoryId = cat.id;
+    }
+    let shiftId = null;
+    if (opts && opts.shiftId != null) {
+      const shift = (this.state.shifts || []).find((s) => String(s.id) === String(opts.shiftId));
+      if (!shift) return { ok: false, message: 'Shift nahi mili.' };
+      shiftId = shift.id;
+    }
     const expense = {
       id: this.nextId('expenses'),
       head, amount,
+      categoryId, category, shiftId,
       note: String((opts && opts.note) || '').trim(),
       recordedBy: (opts && opts.recordedBy) || '',
       occurredAt: (opts && opts.occurredAt) || new Date().toISOString()
@@ -1944,6 +2223,133 @@ const DB = {
     this._ensureColl('expenses').push(expense);
     this._noteId('expenses', expense.id);
     return { ok: true, expense };
+  },
+  // v2.2.0 (E5): godown expenses list — filters: from/to (local
+  // YYYY-MM-DD, occurredAt day), shiftId (sirf us shift se linked),
+  // categoryId ya category (naam). Newest first. No filter = all.
+  listExpenses(opts) {
+    let rows = (this.state.expenses || []).slice();
+    if (opts && opts.shiftId != null) rows = rows.filter((e) => e.shiftId != null && String(e.shiftId) === String(opts.shiftId));
+    if (opts && opts.categoryId != null) rows = rows.filter((e) => e.categoryId != null && String(e.categoryId) === String(opts.categoryId));
+    if (opts && opts.category != null && String(opts.category).trim() !== '') {
+      rows = rows.filter((e) => String(e.category || '').toLowerCase() === String(opts.category).trim().toLowerCase());
+    }
+    const from = opts && opts.from ? String(opts.from).slice(0, 10) : null;
+    const to = opts && opts.to ? String(opts.to).slice(0, 10) : null;
+    if (from || to) {
+      rows = rows.filter((e) => {
+        const d = this._dayOf(e.occurredAt);
+        if (!d) return false;
+        if (from && d < from) return false;
+        if (to && d > to) return false;
+        return true;
+      });
+    }
+    rows.sort((a, b) => String(b.occurredAt || '').localeCompare(String(a.occurredAt || '')) ||
+      (Number(b.id) || 0) - (Number(a.id) || 0));
+    const limit = opts && opts.limit != null ? Math.max(0, Number(opts.limit) || 0) : 0;
+    return limit > 0 ? rows.slice(0, limit) : rows;
+  },
+  // v2.2.0 (E1–E3): expense report — web getExpenseReport ki tarah:
+  // per-category totals (count + total), month-wise totals
+  // (YYYY-MM, local date), grand total + count. opts {from, to,
+  // shiftId} — from/to YYYY-MM-DD inclusive; khaali category
+  // 'Mutafarriq' mein ginti hai (web rule).
+  getExpenseReport(opts) {
+    const rows = this.listExpenses(opts || {});
+    const byCat = {}, byMonth = {};
+    let grandTotal = 0;
+    rows.forEach((e) => {
+      const cat = String(e.category || '').trim() || 'Mutafarriq';
+      const amt = Number(e.amount) || 0;
+      grandTotal += amt;
+      if (!byCat[cat]) byCat[cat] = { category: cat, count: 0, total: 0 };
+      byCat[cat].count += 1; byCat[cat].total += amt;
+      const mk = this._dayOf(e.occurredAt).slice(0, 7);
+      if (mk) {
+        if (!byMonth[mk]) byMonth[mk] = { month: mk, count: 0, total: 0 };
+        byMonth[mk].count += 1; byMonth[mk].total += amt;
+      }
+    });
+    return {
+      from: (opts && opts.from) || null, to: (opts && opts.to) || null,
+      shiftId: (opts && opts.shiftId) || null,
+      byCategory: Object.values(byCat).sort((a, b) => b.total - a.total),
+      byMonth: Object.values(byMonth).sort((a, b) => String(a.month).localeCompare(String(b.month))),
+      grandTotal, count: rows.length
+    };
+  },
+
+  /* ================= v2.2.0 — expense categories (E1) ================= */
+  // Defaults seed sirf tab hote hain jab list bilkul khaali ho (web
+  // ensureExpenseCategories rule) — Owner/Manager ke delete kiye hue
+  // naam wapas nahi aate kyunke list khaali nahi rehti... jab tak
+  // list poori khaali na ho jaye (phir defaults dobara seed hote
+  // hain — web jaisa hi).
+  ensureExpenseCategories() {
+    const rows = this._ensureColl('expenseCategories');
+    if (rows.length > 0) return rows;
+    this.DEFAULT_EXPENSE_CATEGORIES.forEach((name) => {
+      const id = this.nextId('expenseCategories');
+      rows.push({ id, name, createdAt: new Date().toISOString() });
+      this._noteId('expenseCategories', id);
+    });
+    return rows;
+  },
+  // [{id, name, usedCount}] — usedCount = is naam/categoryId wale
+  // expenses ki gintee.
+  listExpenseCategories() {
+    const cats = this.ensureExpenseCategories();
+    return cats.map((c) => ({
+      id: c.id, name: c.name,
+      usedCount: (this.state.expenses || []).filter((e) =>
+        (e.categoryId != null && String(e.categoryId) === String(c.id)) ||
+        String(e.category || '') === c.name).length
+    }));
+  },
+  addExpenseCategory(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return { ok: false, message: 'Category ka naam zaroori hai.' };
+    if (clean.length > 60) return { ok: false, message: 'Category ka naam 60 characters se zyada nahi ho sakta.' };
+    const cats = this.ensureExpenseCategories();
+    if (cats.some((c) => c.name.toLowerCase() === clean.toLowerCase())) {
+      return { ok: false, message: '"' + clean + '" category pehle se maujood hai.' };
+    }
+    const cat = { id: this.nextId('expenseCategories'), name: clean, createdAt: new Date().toISOString() };
+    cats.push(cat);
+    this._noteId('expenseCategories', cat.id);
+    return { ok: true, category: cat };
+  },
+  // Rename — is category ke naam se darj expenses bhi naye naam par
+  // chale jate hain taake reports saaf rahen (web rule).
+  renameExpenseCategory(id, name) {
+    const clean = String(name || '').trim();
+    if (!clean) return { ok: false, message: 'Category ka naam zaroori hai.' };
+    const cats = this.ensureExpenseCategories();
+    const cat = cats.find((c) => String(c.id) === String(id));
+    if (!cat) return { ok: false, message: 'Category nahi mili.' };
+    if (cats.some((c) => String(c.id) !== String(id) && c.name.toLowerCase() === clean.toLowerCase())) {
+      return { ok: false, message: '"' + clean + '" category pehle se maujood hai.' };
+    }
+    const old = cat.name;
+    cat.name = clean;
+    (this.state.expenses || []).forEach((e) => {
+      if (String(e.category || '') === old) e.category = clean;
+    });
+    return { ok: true, category: cat };
+  },
+  // Delete — refuse jab koi expense is category ko istemal kar chuka
+  // ho (web rule: rename karein, delete nahi).
+  deleteExpenseCategory(id) {
+    const cats = this._ensureColl('expenseCategories');
+    const cat = cats.find((c) => String(c.id) === String(id));
+    if (!cat) return { ok: false, message: 'Category nahi mili.' };
+    const used = (this.state.expenses || []).some((e) =>
+      (e.categoryId != null && String(e.categoryId) === String(id)) ||
+      String(e.category || '') === cat.name);
+    if (used) return { ok: false, message: '"' + cat.name + '" category kharchon mein istemal ho chuki hai — is liye delete nahi ho sakti. Chaahein to is ka naam badal lein.' };
+    this.state.expenseCategories = cats.filter((c) => String(c.id) !== String(id));
+    return { ok: true };
   },
 
   /* ================= v2.1.0 — range queries, summary, dashboards ================= */
@@ -2173,6 +2579,676 @@ const DB = {
     };
   },
 
+  /* ================= v2.2.0 — units (I2) ================= */
+  // Web P1-2: `unit` hi asal usage unit hai; purchaseUnit null =
+  // unit hi kharid unit hai; conversionFactor null = 1. Stock
+  // hamesha usage unit mein rehta hai.
+  unitPairOf(product) {
+    if (!product) return { purchaseUnit: '', usageUnit: '', factor: 1 };
+    const factor = (product.conversionFactor != null && Number(product.conversionFactor) > 0)
+      ? Number(product.conversionFactor) : 1;
+    return {
+      purchaseUnit: (product.purchaseUnit && String(product.purchaseUnit).trim()) || product.unit || '',
+      usageUnit: (product.usageUnit && String(product.usageUnit).trim()) || product.unit || '',
+      factor
+    };
+  },
+  // Dual display — "2 Carton (48 Bottle)". Factor 1 ho to null
+  // (purani aik-unit shakal hi rehti hai). balance na diya ho to
+  // product ka kul stock istemal hota hai.
+  dualDisplayFor(product, balance) {
+    if (!product) return null;
+    const pair = this.unitPairOf(product);
+    if (pair.factor === 1) return null;
+    const bal = balance != null ? Number(balance) : this.stockOf(product);
+    const inPurchase = Math.round((bal / pair.factor) * 1000) / 1000;
+    const inUsage = Math.round(bal * 1000) / 1000;
+    return inPurchase + ' ' + pair.purchaseUnit + ' (' + inUsage + ' ' + pair.usageUnit + ')';
+  },
+  // Kharid unit mein miqdaar → usage unit mein stock miqdaar.
+  convertPurchaseQty(product, purchaseQty) {
+    const pair = this.unitPairOf(product);
+    return (Number(purchaseQty) || 0) * pair.factor;
+  },
+  // Usage unit mein miqdaar → kharid unit mein miqdaar.
+  convertToPurchaseQty(product, usageQty) {
+    const pair = this.unitPairOf(product);
+    return (Number(usageQty) || 0) / pair.factor;
+  },
+
+  /* ================= v2.2.0 — min-stock states (I3) ================= */
+  // Web P1-3: aik location ke balance ki haalat — 'out' (Khatam,
+  // balance 0; branch par 'none', kyunke wahan item rakha hi nahi
+  // gaya), 'low' (Kam Stock, balance > 0 magar threshold ke andar),
+  // 'ok'. Threshold na ho to sirf Khatam/OK banta hai. Notices ki
+  // on/off setting se haalat nahi badalti (wo sirf notices rokti
+  // hai) — is liye yahan lowStockNotifications check nahi hoti.
+  stockStateFor(product, branchId) {
+    if (!product) return 'none';
+    const loc = branchId == null ? this.WAREHOUSE_ID : branchId;
+    const isBranch = String(loc) !== String(this.WAREHOUSE_ID);
+    const balance = this.stockOf(product, loc);
+    if (balance <= 0) return isBranch ? 'none' : 'out';
+    const limit = this.lowLimitFor(product);
+    if (limit != null && !isNaN(limit) && balance <= limit) return 'low';
+    return 'ok';
+  },
+  // Low-stock list: 'low' ya 'out' haalat wale items (branch par
+  // 'none' wale nahi — wahan item rakha hi nahi gaya). branchId na
+  // diya ho to Warehouse. Returns [{productId, name, unit, balance,
+  // limit, state, dualDisplay}], naam ke hisaab se sorted.
+  listLowStock(branchId) {
+    const loc = branchId == null ? this.WAREHOUSE_ID : branchId;
+    return (this.state.products || [])
+      .map((p) => {
+        const state = this.stockStateFor(p, loc);
+        return { productId: p.id, name: p.name, unit: p.unit || '',
+          balance: this.stockOf(p, loc), limit: this.lowLimitFor(p), state,
+          dualDisplay: this.dualDisplayFor(p, this.stockOf(p, loc)) };
+      })
+      .filter((r) => r.state === 'low' || r.state === 'out')
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  },
+
+  /* ================= v2.2.0 — deal components (D1) ================= */
+  // Deal Builder: aik deal item (finished) ke components, save ki
+  // hui tarteeb mein. Row: {id, dealItemId, kind
+  // ('menu'|'custom'|'inventory'), refItemId (custom par null),
+  // name, quantity, unit}. name/unit save hone ke waqt ke snapshot
+  // hain (menu/inventory ke liye picked item se).
+  getDealComponents(dealItemId) {
+    return (this.state.dealComponents || [])
+      .filter((c) => String(c.dealItemId) === String(dealItemId))
+      .slice().sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0))
+      .map((c) => ({ id: c.id, dealItemId: c.dealItemId, kind: c.kind,
+        refItemId: c.refItemId == null ? null : c.refItemId, name: c.name,
+        quantity: c.quantity, unit: c.unit || '' }));
+  },
+  // Poori component list replace kar deta hai (web saveDealComponents
+  // ki tarah). Rules: deal finished hona chahiye; 'menu' ref sirf
+  // finished, 'inventory' ref sirf raw; 'custom' ko naam chahiye aur
+  // us ka refItemId hamesha null. Max 50 components.
+  saveDealComponents(dealItemId, components) {
+    const deal = this.productById(dealItemId);
+    if (!deal) return { ok: false, message: 'Deal item nahi mila.' };
+    if (deal.type !== 'finished') return { ok: false, message: '"' + (deal.name || '') + '" finish item nahi hai — deal sirf Finish Good item par ban sakta hai.' };
+    const list = Array.isArray(components) ? components : [];
+    if (list.length > 50) return { ok: false, message: 'Deal mein 50 se zyada components nahi ho sakte.' };
+    const prepared = [];
+    for (const c of list) {
+      const kind = c && c.kind;
+      if (kind !== 'menu' && kind !== 'custom' && kind !== 'inventory') {
+        return { ok: false, message: 'Component ki kind durust likhein (menu / custom / inventory).' };
+      }
+      const qty = Number(c && c.quantity) || 0;
+      if (!qty || qty <= 0 || qty > 1000000) return { ok: false, message: 'Component ki miqdaar durust likhein (0 se zyada).' };
+      if (kind === 'custom') {
+        const name = String((c && c.name) || '').trim();
+        if (!name) return { ok: false, message: 'Custom hisse ka naam likhein.' };
+        prepared.push({ kind, refItemId: null, name, quantity: qty, unit: String((c && c.unit) || '').trim() });
+        continue;
+      }
+      if (c.refItemId == null) {
+        return { ok: false, message: kind === 'menu' ? 'Menu item chunein.' : 'Raw material (inventory) item chunein.' };
+      }
+      const ref = this.productById(c.refItemId);
+      if (!ref) return { ok: false, message: 'Component item nahi mila.' };
+      if (kind === 'menu' && ref.type !== 'finished') return { ok: false, message: '"' + (ref.name || '') + '": Menu Item sirf Finish Good ho sakta hai.' };
+      if (kind === 'inventory' && ref.type !== 'raw') return { ok: false, message: '"' + (ref.name || '') + '": Inventory hissa sirf Raw Material ho sakta hai.' };
+      prepared.push({ kind, refItemId: ref.id, name: ref.name, quantity: qty, unit: ref.unit || '' });
+    }
+    this.state.dealComponents = (this.state.dealComponents || []).filter((c) => String(c.dealItemId) !== String(deal.id));
+    prepared.forEach((p) => {
+      const id = this.nextId('dealComponents');
+      this._ensureColl('dealComponents').push({
+        id, dealItemId: deal.id, kind: p.kind, refItemId: p.refItemId,
+        name: p.name, quantity: p.quantity, unit: p.unit,
+        createdAt: new Date().toISOString()
+      });
+      this._noteId('dealComponents', id);
+    });
+    return { ok: true, components: this.getDealComponents(deal.id) };
+  },
+  // Sale-time needs (createSale istemal karta hai; POS worker bhi
+  // isi ko call kar sakta hai): checked sale lines se Deals-category
+  // items ke 'inventory' components ki kul zaroorat — refItemId ke
+  // hisaab se aggregate. 'menu'/'custom' kabhi nahi aate (wo stock
+  // nahi kaatte). Returns {ok:true, needs:[{refItemId, quantity,
+  // dealName}]}. Sirf Deals-category items ke components gine jate
+  // hain (web createSale rule).
+  dealComponentNeeds(checkedLines) {
+    const needs = new Map();
+    (checkedLines || []).forEach((l) => {
+      const product = this.productById(l.productId);
+      if (!product || product.category !== 'Deals') return;
+      const comps = this.getDealComponents(product.id);
+      comps.forEach((c) => {
+        if (c.kind !== 'inventory' || c.refItemId == null) return;
+        const need = (Number(c.quantity) || 0) * (Number(l.qty) || 0);
+        const cur = needs.get(String(c.refItemId));
+        if (cur) cur.quantity = Math.round((cur.quantity + need) * 1000) / 1000;
+        else needs.set(String(c.refItemId), { refItemId: c.refItemId, quantity: Math.round(need * 1000) / 1000, dealName: product.name });
+      });
+    });
+    return { ok: true, needs: Array.from(needs.values()) };
+  },
+
+  /* ================= v2.2.0 — detailed analytics (R1) ================= */
+  // Sales Summary — Tafseel (web getSalesAnalytics, P1-6): [from, to]
+  // local YYYY-MM-DD inclusive, non-voided sales se. opts {from, to,
+  // branchId} — branchId undefined = all, null = warehouse counter
+  // only. Hour/weekday DUKAN ke local time par hain (web PKT use
+  // karta hai; desktop local time hi shop time hai).
+  // Returns {from, to, branchId, billCount, totalAmount,
+  // averageOrderValue, uniqueItems, topItems:[{itemId, itemName,
+  // quantity, amount}] (top 5, amount ke hisaab se), byHour:[24 ×
+  // {hour, count, total}], busiestHour (null jab koi bill na ho),
+  // byWeekday:[7 × {weekday (0=Mon), label, count, total}],
+  // byPayment:[{method, count, total, share%}], topKhataCustomers
+  // (top 5), repeatCustomerCount (2+ bills wale Khata customers)}.
+  getDetailedSummary(opts) {
+    const from = opts && opts.from ? String(opts.from).slice(0, 10) : this._todayLocal();
+    const to = opts && opts.to ? String(opts.to).slice(0, 10) : from;
+    const branchId = opts ? opts.branchId : undefined;
+    const sales = this.salesInRange(from, to, branchId);
+    const totalAmount = sales.reduce((a, s) => a + (Number(s.total) || 0), 0);
+    const saleIds = new Set(sales.map((s) => s.id));
+    const itemMap = new Map();
+    (this.state.saleLines || []).forEach((l) => {
+      if (!saleIds.has(l.saleId)) return;
+      const p = this.productById(l.itemId);
+      const cur = itemMap.get(String(l.itemId)) || { itemId: l.itemId, itemName: (p && p.name) || 'Item', quantity: 0, amount: 0 };
+      cur.quantity += Number(l.quantity) || 0;
+      cur.amount += (Number(l.unitPrice) || 0) * (Number(l.quantity) || 0);
+      itemMap.set(String(l.itemId), cur);
+    });
+    const topItems = Array.from(itemMap.values())
+      .sort((a, b) => b.amount - a.amount).slice(0, 5);
+    const labels = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const hourMap = new Map(), dayMap = new Map(), payMap = new Map(), custMap = new Map();
+    sales.forEach((s) => {
+      const d = new Date(s.occurredAt);
+      const hour = isNaN(d.getTime()) ? 0 : d.getHours();
+      const h = hourMap.get(hour) || { count: 0, total: 0 };
+      h.count += 1; h.total += Number(s.total) || 0; hourMap.set(hour, h);
+      const weekday = isNaN(d.getTime()) ? 0 : (d.getDay() + 6) % 7;
+      const wd = dayMap.get(weekday) || { count: 0, total: 0 };
+      wd.count += 1; wd.total += Number(s.total) || 0; dayMap.set(weekday, wd);
+      const p = payMap.get(s.paymentMethod) || { count: 0, total: 0 };
+      p.count += 1; p.total += Number(s.total) || 0; payMap.set(s.paymentMethod, p);
+      if (s.customerId != null) {
+        const c = custMap.get(String(s.customerId)) || { customerId: s.customerId, name: '', bills: 0, total: 0 };
+        c.bills += 1; c.total += Number(s.total) || 0; custMap.set(String(s.customerId), c);
+      }
+    });
+    custMap.forEach((c) => {
+      const cust = (this.state.khataCustomers || []).find((x) => String(x.id) === String(c.customerId));
+      c.name = (cust && cust.name) || '—';
+    });
+    const byHour = Array.from({ length: 24 }, (_, hour) => ({
+      hour, count: (hourMap.get(hour) || {}).count || 0, total: (hourMap.get(hour) || {}).total || 0
+    }));
+    const busiest = byHour.reduce((best, h) => (h.count > (best ? best.count : 0) ? h : best), null);
+    return {
+      from, to, branchId: branchId === undefined ? null : branchId,
+      billCount: sales.length, totalAmount,
+      averageOrderValue: sales.length > 0 ? Math.round((totalAmount / sales.length) * 100) / 100 : 0,
+      uniqueItems: itemMap.size,
+      topItems,
+      byHour,
+      busiestHour: busiest && busiest.count > 0 ? busiest.hour : null,
+      byWeekday: labels.map((label, weekday) => ({
+        weekday, label, count: (dayMap.get(weekday) || {}).count || 0, total: (dayMap.get(weekday) || {}).total || 0
+      })),
+      byPayment: Array.from(payMap.entries()).map(([method, v]) => ({
+        method, count: v.count, total: v.total,
+        share: totalAmount > 0 ? Math.round((v.total / totalAmount) * 10000) / 100 : 0
+      })).sort((a, b) => b.total - a.total),
+      topKhataCustomers: Array.from(custMap.values()).sort((a, b) => b.total - a.total).slice(0, 5),
+      repeatCustomerCount: Array.from(custMap.values()).filter((c) => c.bills > 1).length
+    };
+  },
+
+  /* ================= v2.2.0 — printer picker / test print (P-1/P-2) ================= */
+  // Saved printer names (web posSettings: printerName user-typed,
+  // savedPrinters list, printerTestedAt aakhri Test Print). Desktop
+  // par printerName legacy generic naam hai; billPrinterName /
+  // kotPrinterName alag-alag save hote hain. NOTE: ye sirf naam
+  // save karta hai — asal print hamesha browser print dialog se
+  // hota hai (native BT/WiFi direct print P-5 desktop ka kaam hai,
+  // is DB layer mein nahi).
+  getPrinterSettings() {
+    const s = this.state.settings || {};
+    return {
+      printerName: s.printerName || '',
+      billPrinterName: s.billPrinterName || '',
+      kotPrinterName: s.kotPrinterName || '',
+      savedPrinters: Array.isArray(s.savedPrinters) ? s.savedPrinters.slice() : [],
+      printerTestedAt: s.printerTestedAt == null ? null : s.printerTestedAt
+    };
+  },
+  // Picked printer save karein. opts {name, kind} — kind 'bill'
+  // (default): billPrinterName + legacy printerName; 'kot':
+  // kotPrinterName; 'both': teeno. Naam savedPrinters ki list mein
+  // sab se upar aa jata hai (dedupe, max 30). Khaali naam sirf
+  // clear karta hai (list mein nahi jata).
+  setPrinter(opts) {
+    const name = typeof opts === 'string' ? opts : String((opts && opts.name) || '').trim();
+    if (name.length > 120) return { ok: false, message: 'Printer ka naam 120 characters se zyada nahi ho sakta.' };
+    const kind = (opts && opts.kind) || 'bill';
+    if (kind !== 'bill' && kind !== 'kot' && kind !== 'both') return { ok: false, message: 'Printer kind bill, kot ya both hoti hai.' };
+    const s = this.state.settings || {};
+    if (kind === 'bill' || kind === 'both') { s.billPrinterName = name; s.printerName = name; }
+    if (kind === 'kot' || kind === 'both') { s.kotPrinterName = name; }
+    if (name) {
+      const list = (Array.isArray(s.savedPrinters) ? s.savedPrinters : []).filter((n) => n !== name);
+      list.unshift(name);
+      s.savedPrinters = list.slice(0, 30);
+    }
+    return { ok: true, printers: this.getPrinterSettings() };
+  },
+  // Test Print ka waqt stamp karein (P-2 — POS worker test slip
+  // print karne ke baad ye call karta hai).
+  recordPrinterTest() {
+    const at = new Date().toISOString();
+    if (!this.state.settings) this.state.settings = {};
+    this.state.settings.printerTestedAt = at;
+    return { ok: true, printerTestedAt: at };
+  },
+
+  /* ================= v2.2.0 — Split KOT (P-4) ================= */
+  // KOT stations save karein: [{id, name, categories:[...],
+  // printerName:''}]. Aik category sirf aik station mein ho sakti
+  // hai — dobara aane wali category baad wale station se hata di
+  // jati hai (pehla station jeetta hai; web client bhi save se pehle
+  // saaf karta hai). Max 20 stations. splitKot flag alag se
+  // settings mein rehta hai (POS worker set karta hai).
+  saveKotStations(stations) {
+    const list = Array.isArray(stations) ? stations : [];
+    if (list.length > 20) return { ok: false, message: 'KOT stations 20 se zyada nahi ho sakte.' };
+    const seenCats = new Set();
+    const clean = [];
+    for (const st of list) {
+      const id = String((st && st.id) || '').trim();
+      const name = String((st && st.name) || '').trim();
+      if (!id) return { ok: false, message: 'Har KOT station ki id zaroori hai.' };
+      if (!name) return { ok: false, message: 'Har KOT station ka naam zaroori hai.' };
+      if (id.length > 60 || name.length > 60) return { ok: false, message: 'KOT station ki id/naam 60 characters se zyada nahi ho sakta.' };
+      const cats = [];
+      (Array.isArray(st.categories) ? st.categories : []).forEach((c) => {
+        const cc = String(c || '').trim();
+        if (!cc || cc.length > 80 || seenCats.has(cc.toLowerCase())) return;
+        seenCats.add(cc.toLowerCase());
+        cats.push(cc);
+      });
+      const printerName = String((st && st.printerName) || '').trim().slice(0, 120);
+      clean.push({ id, name, categories: cats.slice(0, 200), printerName });
+    }
+    if (!this.state.settings) this.state.settings = {};
+    this.state.settings.kotStations = clean;
+    return { ok: true, stations: clean };
+  },
+  // Sale/cart lines ko KOT slips mein baantein (web kotSlips rule):
+  // splitKot OFF ya stations khaali hon to aik hi slip (pehle jaisi);
+  // ON ho to har line apni category wale station par jati hai, jis
+  // category ka koi station na ho wo PEHLE station par jati hai —
+  // koi item KOT se gayab nahi hota. Har slip: {stationId,
+  // stationName (null = aik hi slip), printerName (station ka, warna
+  // kotPrinterName, warna printerName), lines}.
+  // lines: [{itemId|productId, name, category, quantity|qty, ...}].
+  groupKotLines(lines, opts) {
+    const all = Array.isArray(lines) ? lines : [];
+    const s = (opts && opts.settings) || this.state.settings || {};
+    const stations = Array.isArray(s.kotStations) ? s.kotStations : [];
+    const fallbackPrinter = s.kotPrinterName || s.printerName || '';
+    if (!s.splitKot || stations.length === 0) {
+      return [{ stationId: null, stationName: null, printerName: fallbackPrinter, lines: all }];
+    }
+    const byStation = new Map();
+    all.forEach((l) => {
+      const cat = l.category != null ? String(l.category) : null;
+      let idx = cat != null ? stations.findIndex((st) => (st.categories || []).indexOf(cat) !== -1) : -1;
+      if (idx < 0) idx = 0;
+      if (!byStation.has(idx)) byStation.set(idx, []);
+      byStation.get(idx).push(l);
+    });
+    const slips = [];
+    stations.forEach((st, i) => {
+      const ls = byStation.get(i);
+      if (ls && ls.length > 0) {
+        slips.push({ stationId: st.id, stationName: st.name,
+          printerName: st.printerName || fallbackPrinter, lines: ls });
+      }
+    });
+    return slips.length > 0 ? slips : [{ stationId: null, stationName: null, printerName: fallbackPrinter, lines: all }];
+  },
+
+  /* ================= v2.2.0 — incremental KOT numbering (P2-6) ================= */
+  // Cart ki shakal (signature) — "itemId:qty" sorted, '|' se juri
+  // hui (web nextTableKotNo rule). lines: [{itemId|productId,
+  // qty|quantity}].
+  kotSignature(lines) {
+    return (Array.isArray(lines) ? lines : [])
+      .map((l) => String(l.itemId != null ? l.itemId : l.productId) + ':' + String(Number(l.qty != null ? l.qty : l.quantity) || 0))
+      .sort().join('|');
+  },
+  // Dine-in table ke liye KOT number (web nextTableKotNo, desktop
+  // par settings.kotSeq mein persisted — restart ke baad bhi yaad
+  // rehta hai): base = is order ka orderNo (shift ki bill gintee
+  // se); signature wahi ho to wahi number; signature badli ho to
+  // agla number (base + count - 1); base badla ho to count dobara 1
+  // se. Returns {ok:true, kotNo} ya {ok:false, message}.
+  nextKotNo(tableNo, baseNo, signature) {
+    const table = Number(tableNo);
+    if (!table || table < 1) return { ok: false, message: 'KOT number ke liye Table number chahiye.' };
+    const base = Number(baseNo) || 0;
+    const sig = String(signature || '');
+    if (!this.state.settings) this.state.settings = {};
+    if (!this.state.settings.kotSeq || typeof this.state.settings.kotSeq !== 'object') this.state.settings.kotSeq = {};
+    const map = this.state.settings.kotSeq;
+    const key = String(table);
+    const cur = map[key];
+    if (cur && cur.base === base) {
+      if (cur.signature === sig) return { ok: true, kotNo: base + cur.count - 1 };
+      const next = { base, count: cur.count + 1, signature: sig };
+      map[key] = next;
+      return { ok: true, kotNo: base + next.count - 1 };
+    }
+    map[key] = { base, count: 1, signature: sig };
+    return { ok: true, kotNo: base };
+  },
+  // Table khaali ho to us ka KOT sequence saaf karein (agla order
+  // dobara base se shuru hota hai).
+  clearKotSeq(tableNo) {
+    const map = this.state.settings && this.state.settings.kotSeq;
+    if (map) delete map[String(tableNo)];
+    return { ok: true };
+  },
+
+  /* ================= v2.2.0 — repeat customer (P2-3) ================= */
+  // Khata customer ko phone number se dhoondein (delivery par
+  // repeat-customer auto-fill). Number normalize hota hai (spaces /
+  // dashes / + hata kar) aur aakhri 10 digits milne par bhi match
+  // hota hai (+92 / 0 prefix ka farq nahi parta). Returns
+  // {ok:true, customer} ya {ok:false, message}.
+  findKhataCustomerByPhone(phone) {
+    const digits = String(phone || '').replace(/[^0-9]/g, '');
+    if (!digits) return { ok: false, message: 'Phone number likhein.' };
+    const tail = digits.slice(-10);
+    const hit = (this.state.khataCustomers || []).find((c) => {
+      const d = String(c.phone || '').replace(/[^0-9]/g, '');
+      if (!d) return false;
+      return d === digits || d.slice(-10) === tail;
+    });
+    if (!hit) return { ok: false, message: 'Is number ka customer nahi mila.' };
+    return { ok: true, customer: hit };
+  },
+
+  /* ================= v2.2.0 — menu export/import (M1) ================= */
+  // Menu-only export (web exportMenu): sirf finished items — naam,
+  // category, price, unit, SKU, photo flag. NO stock, NO cost, NO
+  // raw materials. Returns {app:'sahara-bakers-menu', version:1,
+  // exportedAt, items:[...]} (category phir naam ke hisaab se sorted).
+  exportMenu() {
+    const items = (this.state.products || [])
+      .filter((p) => p.type === 'finished')
+      .slice().sort((a, b) => String(a.category || '').localeCompare(String(b.category || '')) ||
+        String(a.name || '').localeCompare(String(b.name || '')))
+      .map((p) => ({ name: p.name, category: p.category || 'Other Items',
+        price: p.price == null ? null : Number(p.price), unit: p.unit || 'Pcs',
+        sku: p.sku || null, hasPhoto: p.image != null }));
+    return { app: 'sahara-bakers-menu', version: 1, exportedAt: new Date().toISOString(), items };
+  },
+  // Menu-only import (web importMenu): sahara-bakers-menu JSON
+  // document (object ya JSON string). Validate pehle — ghalat file
+  // reject, kuch import nahi hota. Sirf NAYE finished items add
+  // hote hain (stock 0, no cost, no photo); naam+category ya SKU se
+  // milne wala item SKIP hota hai — maujooda item ka naam/price/
+  // stock/photo KABHI overwrite nahi hota. Returns {ok:true, added,
+  // skipped, errors} ya {ok:false, message, added:0, skipped:0,
+  // errors:[]}.
+  importMenu(data) {
+    let doc = data;
+    if (typeof data === 'string') {
+      try { doc = JSON.parse(data); }
+      catch (e) {
+        return { ok: false, message: 'Menu file durust nahi hai (JSON nahi). Koi item add nahi hua.', added: 0, skipped: 0, errors: [] };
+      }
+    }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      return { ok: false, message: 'Menu file durust nahi hai — file parh nahi sakay. Sahara Bakers ki export ki hui menu file chunein.', added: 0, skipped: 0, errors: [] };
+    }
+    if (doc.app !== 'sahara-bakers-menu') {
+      return { ok: false, message: 'Ye Sahara Bakers ki menu file nahi hai — import reject kar diya gaya. Koi item add nahi hua.', added: 0, skipped: 0, errors: [] };
+    }
+    if (!Array.isArray(doc.items)) {
+      return { ok: false, message: 'Menu file mein items ki list maujood nahi hai — import reject kar diya gaya. Koi item add nahi hua.', added: 0, skipped: 0, errors: [] };
+    }
+    if (doc.items.length > 1000) {
+      return { ok: false, message: 'Menu file bohat bari hai (1000 items se zyada).', added: 0, skipped: 0, errors: [] };
+    }
+    const keyOf = (name, category) => String(name || '').trim().toLowerCase() + '|' + String(category || '').trim().toLowerCase();
+    const seen = new Set((this.state.products || []).map((p) => keyOf(p.name, p.category)));
+    const seenSku = new Set((this.state.products || []).map((p) => (p.sku || '').trim().toLowerCase()).filter(Boolean));
+    const seenId = new Set((this.state.products || []).map((p) => String(p.id)));
+    let added = 0, skipped = 0;
+    const errors = [];
+    doc.items.forEach((raw) => {
+      const it = (raw && typeof raw === 'object') ? raw : {};
+      const name = typeof it.name === 'string' ? it.name.trim() : '';
+      const category = (typeof it.category === 'string' && it.category.trim()) ? it.category.trim() : 'Other Items';
+      if (!name) { errors.push('Aik item ka naam khaali tha — wo skip ho gaya.'); skipped += 1; return; }
+      const sku = (typeof it.sku === 'string' && it.sku.trim()) ? it.sku.trim() : null;
+      if ((it.id != null && seenId.has(String(it.id))) || seen.has(keyOf(name, category)) ||
+        (sku != null && seenSku.has(sku.toLowerCase()))) {
+        skipped += 1; return;
+      }
+      const price = (typeof it.price === 'number' && it.price >= 0) ? it.price : null;
+      const unit = (typeof it.unit === 'string' && it.unit.trim()) ? it.unit.trim().slice(0, 30) : 'Pcs';
+      const id = this.nextId('products');
+      const item = {
+        id, name: name.slice(0, 120), price, purchasePrice: null, costPrice: null,
+        category: category.slice(0, 60), type: 'finished', unit,
+        sku, barcode: null, lowThreshold: null, status: 'active', image: null,
+        expiryTracked: false, stock: 0,
+        branchStocks: [{ branchId: this.WAREHOUSE_ID, qty: 0 }, { branchId: 2, qty: 0 }, { branchId: 3, qty: 0 }],
+        purchaseUnit: null, usageUnit: null, conversionFactor: null
+      };
+      this._ensureColl('products').push(item);
+      this._noteId('products', id);
+      seen.add(keyOf(name, category));
+      if (sku != null) seenSku.add(sku.toLowerCase());
+      seenId.add(String(id));
+      added += 1;
+    });
+    if (added > 0) this.buildIndexes();
+    return { ok: true, added, skipped, errors };
+  },
+
+  /* ================= v2.2.0 — CSV bulk product import (M2) ================= */
+  // Saada CSV parser (web parseProductCsv jaisa): comma-separated,
+  // double-quote wale fields support karta hai. Header row ki
+  // pehchan column naamon se hoti hai (name, category, type, unit,
+  // price, purchase price, sku); header na mile to tarteeb mani
+  // jati hai: name, category, type, unit, price, purchase price, sku.
+  _parseProductCsv(text) {
+    const grid = [];
+    let row = [], field = '', inQuotes = false;
+    const src = String(text || '');
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (src[i + 1] === '"') { field += '"'; i += 1; }
+          else inQuotes = false;
+        } else field += ch;
+      } else if (ch === '"') inQuotes = true;
+      else if (ch === ',') { row.push(field); field = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i += 1;
+        row.push(field); field = '';
+        if (row.some((c) => String(c).trim() !== '')) grid.push(row);
+        row = [];
+      } else field += ch;
+    }
+    row.push(field);
+    if (row.some((c) => String(c).trim() !== '')) grid.push(row);
+    return grid;
+  },
+  // Bulk product import (web importProducts P2-11, desktop par
+  // add/update): rows = [{id?, name, category?, type?, unit?,
+  // price?, purchasePrice?, sku?}] ya CSV text string. Match: id
+  // diya ho aur maujood ho to us row ko update; warna naam
+  // (case-insensitive) se match ho to update; warna naya item add
+  // (stock 0). UPDATE sirf wahi fields badalta hai jo row mein
+  // diye gaye hon — price/purchasePrice null/khaali ho to purani
+  // price waisi hi rehti hai (koi price kabhi invent nahi hoti,
+  // null null hi rehta hai). SKU kisi AUR item se takraye to wo row
+  // skip hoti hai (reason ke saath). Returns {ok:true, added,
+  // updated, skipped:[{row, name, reason}]}.
+  importProductsCSV(rows) {
+    let list = rows;
+    if (typeof rows === 'string') {
+      const grid = this._parseProductCsv(rows);
+      if (grid.length === 0) return { ok: true, added: 0, updated: 0, skipped: [] };
+      const norm = (s) => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+      const headerIdx = new Map();
+      grid[0].forEach((cell, i) => {
+        const n = norm(cell);
+        if (n === 'name' || n === 'productname' || n === 'itemname') headerIdx.set('name', i);
+        else if (n === 'category') headerIdx.set('category', i);
+        else if (n === 'type') headerIdx.set('type', i);
+        else if (n === 'unit') headerIdx.set('unit', i);
+        else if (n === 'price' || n === 'saleprice') headerIdx.set('price', i);
+        else if (n === 'purchaseprice' || n === 'cost' || n === 'costprice' || n === 'purchase') headerIdx.set('purchasePrice', i);
+        else if (n === 'sku') headerIdx.set('sku', i);
+      });
+      const hasHeader = headerIdx.has('name');
+      const col = (key, fallback) => hasHeader ? (headerIdx.has(key) ? headerIdx.get(key) : -1) : fallback;
+      const cols = { name: col('name', 0), category: col('category', 1), type: col('type', 2),
+        unit: col('unit', 3), price: col('price', 4), purchasePrice: col('purchasePrice', 5), sku: col('sku', 6) };
+      const dataRows = hasHeader ? grid.slice(1) : grid;
+      list = dataRows.map((r) => ({
+        name: cols.name >= 0 ? r[cols.name] : '', category: cols.category >= 0 ? r[cols.category] : '',
+        type: cols.type >= 0 ? r[cols.type] : '', unit: cols.unit >= 0 ? r[cols.unit] : '',
+        price: cols.price >= 0 ? r[cols.price] : '', purchasePrice: cols.purchasePrice >= 0 ? r[cols.purchasePrice] : '',
+        sku: cols.sku >= 0 ? r[cols.sku] : ''
+      }));
+    }
+    if (!Array.isArray(list)) return { ok: false, message: 'CSV rows ki list chahiye.', added: 0, updated: 0, skipped: [] };
+    let added = 0, updated = 0;
+    const skipped = [];
+    const numOrNull = (v) => {
+      if (v == null || String(v).trim() === '') return null;
+      const n = Number(v);
+      return (!isNaN(n) && n >= 0) ? n : null;
+    };
+    list.forEach((raw, idx) => {
+      const rowNo = idx + 1;
+      const it = (raw && typeof raw === 'object') ? raw : {};
+      const name = typeof it.name === 'string' ? it.name.trim() : String(it.name || '').trim();
+      // Match pehle id se (id diya ho aur maujood ho to naam ki
+      // zaroorat nahi — sirf price badalne wali row mein naam nahi
+      // hota); warna naam se match.
+      let target = null;
+      if (it.id != null) target = this.productById(it.id) || null;
+      if (!target && !name) { skipped.push({ row: rowNo, name: '', reason: 'Naam khaali hai — row skip ho gayi.' }); return; }
+      if (!target) {
+        target = (this.state.products || []).find((p) => String(p.name || '').trim().toLowerCase() === name.toLowerCase()) || null;
+      }
+      const rowName = name || (target && target.name) || '';
+      const sku = (it.sku != null && String(it.sku).trim() !== '') ? String(it.sku).trim() : null;
+      if (sku != null) {
+        const clash = this.productBySku(sku);
+        if (clash && (!target || String(clash.id) !== String(target.id))) {
+          skipped.push({ row: rowNo, name: rowName, reason: 'Ye SKU pehle se maujood hai (' + (clash.name || '') + ') — row skip ho gayi.' });
+          return;
+        }
+      }
+      const price = numOrNull(it.price);
+      const purchasePrice = numOrNull(it.purchasePrice);
+      if (target) {
+        // UPDATE: sirf diye gaye fields; price null/khaali = purani
+        // price waisi hi (kabhi overwrite nahi hoti).
+        if (it.category != null && String(it.category).trim() !== '') target.category = String(it.category).trim().slice(0, 60);
+        if (it.type === 'raw' || it.type === 'finished') target.type = it.type;
+        if (it.unit != null && String(it.unit).trim() !== '') target.unit = String(it.unit).trim().slice(0, 30);
+        if (price != null) target.price = price;
+        if (purchasePrice != null) target.purchasePrice = purchasePrice;
+        if (sku != null) target.sku = sku;
+        updated += 1;
+        return;
+      }
+      const type = (it.type === 'raw' || it.type === 'finished') ? it.type : 'finished';
+      const id = this.nextId('products');
+      const item = {
+        id, name: name.slice(0, 120),
+        price,
+        purchasePrice,
+        costPrice: null,
+        category: (it.category != null && String(it.category).trim() !== '') ? String(it.category).trim().slice(0, 60) : 'Other Items',
+        type,
+        unit: (it.unit != null && String(it.unit).trim() !== '') ? String(it.unit).trim().slice(0, 30) : 'Pcs',
+        sku, barcode: null, lowThreshold: null, status: 'active', image: null,
+        expiryTracked: false, stock: 0,
+        branchStocks: [{ branchId: this.WAREHOUSE_ID, qty: 0 }, { branchId: 2, qty: 0 }, { branchId: 3, qty: 0 }],
+        purchaseUnit: null, usageUnit: null, conversionFactor: null
+      };
+      this._ensureColl('products').push(item);
+      this._noteId('products', id);
+      added += 1;
+    });
+    if (added > 0) this.buildIndexes();
+    return { ok: true, added, updated, skipped };
+  },
+
+  /* ================= v2.2.0 — inventory dashboard (I5) ================= */
+  // Inventory dashboard counts (web dashboard lowStockCount jaisa,
+  // Warehouse balance par): total/raw/finished, low-stock (state
+  // 'low' ya 'out'), out-of-stock (state 'out'), priced/unpriced.
+  inventoryCounts() {
+    let rawCount = 0, finishedCount = 0, lowStockCount = 0, outOfStockCount = 0, pricedCount = 0;
+    (this.state.products || []).forEach((p) => {
+      if (p.type === 'raw') rawCount += 1;
+      else finishedCount += 1;
+      if (p.price != null) pricedCount += 1;
+      const state = this.stockStateFor(p, this.WAREHOUSE_ID);
+      if (state === 'low' || state === 'out') lowStockCount += 1;
+      if (state === 'out') outOfStockCount += 1;
+    });
+    const total = (this.state.products || []).length;
+    return { totalProducts: total, rawCount, finishedCount,
+      lowStockCount, outOfStockCount, pricedCount, unpricedCount: total - pricedCount };
+  },
+  // Required-vs-have table (web S10): har raw item jo kisi recipe
+  // mein istemal hota hai — required = tamam recipes mein us ki kul
+  // miqdaar (har finish item ki 1 unit banane ke liye), have =
+  // Warehouse stock, shortfall = kami (0 se kam nahi), state 'ok' /
+  // 'short' (kuch hai, poora nahi) / 'out' (kuch nahi). usedBy =
+  // kin finish items ki recipe mein hai (qtyPerUnit ke saath).
+  requiredVsHave() {
+    const agg = new Map();
+    (this.state.recipes || []).forEach((r) => {
+      const finish = this.productById(r.finishProductId);
+      (r.lines || []).forEach((l) => {
+        const raw = this.productById(l.productId);
+        if (!raw) return;
+        const cur = agg.get(String(raw.id)) || { productId: raw.id, name: raw.name,
+          unit: raw.unit || '', required: 0, usedBy: [] };
+        cur.required = Math.round((cur.required + (Number(l.qty) || 0)) * 1000) / 1000;
+        cur.usedBy.push({ finishProductId: r.finishProductId,
+          finishName: (finish && finish.name) || 'Item', qtyPerUnit: Number(l.qty) || 0 });
+        agg.set(String(raw.id), cur);
+      });
+    });
+    return Array.from(agg.values()).map((r) => {
+      const have = this.stockOf(this.productById(r.productId), this.WAREHOUSE_ID);
+      return Object.assign({}, r, { have,
+        shortfall: Math.max(0, Math.round((r.required - have) * 1000) / 1000),
+        state: have >= r.required ? 'ok' : (have > 0 ? 'short' : 'out') });
+    }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  },
+
   /* ================= v2.1.0 — backup export / validate / import ================= */
   // Wrapped export format (v2): { app, version, exportedAt, data }.
   // The on-disk data file and backupOnClose keep writing the raw
@@ -2272,7 +3348,8 @@ const DB = {
     this.state = Object.assign(emptyState(), v.data);
     const NEW_TABLES = ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments',
       'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales',
-      'batches', 'wastage', 'expenses', 'recipes'];
+      'batches', 'wastage', 'expenses', 'recipes',
+      'dealComponents', 'expenseCategories'];
     NEW_TABLES.forEach((t) => { if (!Array.isArray(this.state[t])) this.state[t] = []; });
     if (!this.state.settings) this.state.settings = {};
     const s = this.state.settings;
@@ -2282,6 +3359,14 @@ const DB = {
     if (s.kotEnabled == null) s.kotEnabled = true;
     if (s.kotRemarks == null) s.kotRemarks = true;
     if (s.backupFormatVersion == null) s.backupFormatVersion = 2;
+    if (s.splitKot == null) s.splitKot = false;
+    if (!Array.isArray(s.kotStations)) s.kotStations = [];
+    if (s.kotPrinterName == null) s.kotPrinterName = '';
+    if (s.billPrinterName == null) s.billPrinterName = '';
+    if (!Array.isArray(s.savedPrinters)) s.savedPrinters = [];
+    if (s.printerTestedAt === undefined) s.printerTestedAt = null;
+    if (s.kotSeq == null || typeof s.kotSeq !== 'object') s.kotSeq = {};
+    if (s.v220Migrated == null) s.v220Migrated = true;
     if (s.sessionTimeoutMinutes == null) s.sessionTimeoutMinutes = 15;
     if (s.lowStockNotifications == null) s.lowStockNotifications = true;
     if (s.defaultLowStockLimit == null) s.defaultLowStockLimit = null;

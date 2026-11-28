@@ -18,7 +18,7 @@ function notify(m, t) { window.App.notify(m, t); }
 function esc(s) { return window.esc(s); }
 function el(html) { return window.el(html); }
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
 function renderSettings(container) {
   container.innerHTML = '';

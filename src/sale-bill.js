@@ -90,6 +90,17 @@ function saleBillHtml(saleIdOrSale) {
   // The note line shows the Road Side marker as the order type
   // already; show any remaining note text without repeating it.
   const noteText = String(sale.note || '').replace(/^Road Side( — )?/, '').trim();
+  // v2.2.0 (Worker F, P2-6) — KOT number, idempotent re-derivation
+  // (DB.nextKotNo, base = orderNo, signature = bill lines). Sirf
+  // dine-in (tableNo set) ke liye; DB.clearKotSeq yahan nahi bulaya
+  // jata (clear karne se re-print ki derivation toot jati).
+  let kotNo = null;
+  if (sale.tableNo != null && DB.nextKotNo && DB.kotSignature) {
+    try {
+      const res = DB.nextKotNo(sale.tableNo, sale.orderNo, DB.kotSignature(lines));
+      if (res && res.ok) kotNo = res.kotNo;
+    } catch (e) { kotNo = null; }
+  }
   return '' +
     logoHtml +
     '<div class="r-center r-bold">' + esc(st.settings.businessName || 'Sahara Bakers') + '</div>' +
@@ -100,6 +111,7 @@ function saleBillHtml(saleIdOrSale) {
       : '') +
     '<div>Bill No: <b>' + esc(saleBillNo(sale)) + '</b></div>' +
     '<div>Order No: <b>' + esc(String(sale.orderNo == null ? '—' : sale.orderNo)) + '</b></div>' +
+    (kotNo != null ? '<div>KOT No: <b>#' + esc(String(kotNo)) + '</b></div>' : '') +
     '<div>Date: ' + esc(fmtDate(sale.occurredAt)) + '</div>' +
     '<div>Order Type: ' + esc(orderTypeLabel(sale)) + '</div>' +
     '<div>Location: ' + esc(locationName(sale)) + '</div>' +

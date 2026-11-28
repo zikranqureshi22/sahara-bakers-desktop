@@ -87,6 +87,7 @@ function renderReports(container) {
   // ---- Export + Print toolbar (v2.1.0) ----
   const exportRow = el('<div class="card"><h2>Export / Print</h2><p class="muted">CSV Excel mein khulta hai. Print se report print ya "Save as PDF" karein.</p><div class="btn-row">' +
     '<button type="button" class="btn btn-primary" id="rep-print">Print</button>' +
+    '<button type="button" class="btn" id="rep-pdf">PDF (Save as PDF)</button>' +
     '<button type="button" class="btn" id="rep-csv-production">Production CSV</button>' +
     '<button type="button" class="btn" id="rep-csv-transfers">Transfers CSV</button>' +
     '<button type="button" class="btn" id="rep-csv-movements">Movements CSV</button>' +
@@ -94,6 +95,7 @@ function renderReports(container) {
     '</div></div>');
   wrap.appendChild(exportRow);
   exportRow.querySelector('#rep-print').addEventListener('click', () => { window.print(); });
+  exportRow.querySelector('#rep-pdf').addEventListener('click', () => { window.print(); });
   exportRow.querySelector('#rep-csv-production').addEventListener('click', () => {
     downloadCsv('sahara-production-' + csvStamp() + '.csv', toCsv(
       ['Bill No', 'Finish', 'Finish Qty', 'Raw Used', 'Total Cost', 'Cost Known', 'Created By', 'Date'],
