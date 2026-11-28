@@ -1,4 +1,4 @@
-// Sahara Bakers Desktop v2.1.0 — headless Electron tests.
+// Sahara Bakers Desktop v2.2.0 — headless Electron tests.
 // Xvfb + real Electron 38 + CDP. REAL mouse clicks via
 // Input.dispatchMouseEvent only (never el.click()). Fresh HOME per launch.
 // Launch 1 (fresh HOME): splash -> login-selection cards, wrong PIN +
@@ -9,8 +9,15 @@
 // SB-0001 Warehouse -> Branch 2 (both legs, bill fields, From:
 // Warehouse), Transfer SB-0002 Warehouse -> Branch 1 (previously
 // impossible), Billing re-print, Manager 123 login (daily-ops
-// dashboard, no Reports/Logins/Settings), Settings version 2.1.0,
+// dashboard, no Reports/Logins/Settings), Settings version 2.2.0,
 // close -> backupOnClose writes a good backup (140 products, 3 logins).
+// Launch 6 (fresh HOME, v2.2.0 smoke): Counter Manager 1234 -> Counter
+// Sale cards show NO stock quantity, dine-in Table 3 sale -> live KOT No
+// preview #1 + bill/KOT print KOT No: #1 (idempotent re-derivation),
+// POS Settings printer picker + Test Print + Split KOT editor + network
+// kitchen printer card, Sales Summary presets + Tafseel tab, Manager ->
+// Products Deals card + DealBuilder dialog, Expenses categories + report
+// bars + confirmDialog overlay.
 // Launch 4 (fresh HOME): Counter Manager 1234 -> dark Sale screen
 // (POS-only shell), Start Shift, Cash sale SL-0001 + Print Bill,
 // Khata sale SL-0002 (discount -> Rs 1,000), KOT latest-sale print,
@@ -38,12 +45,13 @@ const HOME2 = path.join(RUN_DIR, 'home2');
 const HOME3 = path.join(RUN_DIR, 'home3');
 const HOME4 = path.join(RUN_DIR, 'home4');
 const HOME5 = path.join(RUN_DIR, 'home5');
+const HOME6 = path.join(RUN_DIR, 'home6');
 const DISPLAY = ':99';
 const CDP_PORT = 9227;
 const EVIDENCE = path.join(APP_DIR, '..', 'sahara-bakers-desktop-test-evidence');
 
 fs.rmSync(RUN_DIR, { recursive: true, force: true });
-for (const h of [HOME1, HOME2, HOME3, HOME4, HOME5]) fs.mkdirSync(h, { recursive: true });
+for (const h of [HOME1, HOME2, HOME3, HOME4, HOME5, HOME6]) fs.mkdirSync(h, { recursive: true });
 fs.mkdirSync(EVIDENCE, { recursive: true });
 
 const results = [];
@@ -467,14 +475,14 @@ try {
     JSON.stringify(mgr));
   await screenshot('07-dashboard-manager.png');
 
-  // E14: Owner again -> Settings shows version 2.1.0.
+  // E14: Owner again -> Settings shows version 2.2.0.
   await clickEl(`document.getElementById('logout-btn')`, 'logout again');
   await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 8000, 'login cards third time');
   await loginAs('rahmanullah', '1234');
   await waitFor(`document.getElementById('logout-btn')`, 15000, 'owner logged in again');
   await navTo('Settings');
   const ver = await ev(`document.getElementById('screen').innerText`);
-  log('E14 Settings shows Version 2.1.0', /Version:\s*2\.1\.0/.test(ver), ver.slice(0, 120).replace(/\n/g, ' | '));
+  log('E14 Settings shows Version 2.2.0', /Version:\s*2\.2\.0/.test(ver), ver.slice(0, 120).replace(/\n/g, ' | '));
   await screenshot('08-settings-v2.png');
 
   // E16: SmartPOS theme + bilingual spot-checks (Manager Dashboard —
@@ -923,7 +931,76 @@ try {
     log('L3 SKIPPED: userData relative path was not discovered in launch 1', false);
   }
 
-  log('zero console errors / exceptions across all 5 launches', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' ; '));
+  // ================= LAUNCH 6: v2.2.0 headline flows =================
+  launchElectron(HOME6);
+  if (!(await connectCDP())) throw new Error('CDP connect failed (launch 6)');
+  await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 30000, 'login cards launch 6');
+  const seedStock6 = await ev(`(() => { const f = DB.state.products.find(p => p.id === 64); DB.setStock(f, DB.WAREHOUSE_ID, 10); DB.save(); return DB.stockOf(f, DB.WAREHOUSE_ID); })()`);
+  log('L6-0 test setup: Fajita S (id 64) warehouse stock seeded to 10', seedStock6 === 10, 'stock=' + seedStock6);
+  await loginAs('counter', '1234');
+  await waitFor(`document.getElementById('logout-btn')`, 15000, 'counter logged in launch 6');
+  await waitFor(`document.querySelector('.pos-wrap')`, 10000, 'dark sale screen launch 6');
+  const cards6 = await ev(`(() => { const cards = [...document.querySelectorAll('.pos-card')]; return { n: cards.length, withStock: cards.filter(c => c.innerText.includes('Stock')).length }; })()`);
+  log('L6a Counter Sale cards show NO stock quantity (Q1)', cards6.n > 0 && cards6.withStock === 0, JSON.stringify(cards6));
+  await ev(`window.print = function () { window.__printCalled = true; }; window.__printCalled = false; true`);
+  await clickEl(`document.getElementById('pos-shift-start')`, 'Start Shift launch 6');
+  await waitFor(`document.querySelector('#sh-cashier-name')`, 8000, 'shifts screen launch 6');
+  await typeInto(`document.getElementById('sh-cashier-name')`, 'cashier name', 'Ali');
+  await ev(`(() => { const i = document.getElementById('sh-opening'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeInto(`document.getElementById('sh-opening')`, 'opening balance', '1000');
+  await clickEl(`document.querySelector('.shift-pos form button[type=submit]')`, 'Start Shift submit launch 6');
+  await waitFor(`document.body.innerText.includes('Shift Khuli Hui Hai')`, 8000, 'open shift banner launch 6');
+  await clickEl(`[...document.querySelectorAll('#screen button')].find(b => b.textContent.includes('Sale Screen Par Jayein'))`, 'back to sale launch 6');
+  await waitFor(`document.querySelector('.pos-wrap')`, 8000, 'sale screen again launch 6');
+  await clickEl(`[...document.querySelectorAll('.pos-type-btn')].find(b => b.textContent.includes('Dine-in'))`, 'Dine-in type');
+  await waitFor(`document.querySelector('.pos-table-btn')`, 8000, 'table picker');
+  await clickEl(`[...document.querySelectorAll('.pos-table-btn')].find(b => b.textContent.includes('Table 3'))`, 'Table 3');
+  const fajitaCard6 = `[...document.querySelectorAll('.pos-card')].find(c => ((c.querySelector('.pos-card-name') || {}).textContent || '').trim() === 'Fajita S')`;
+  await clickEl(fajitaCard6, 'Fajita S card launch 6');
+  const kotPreview6 = await ev(`document.body.innerText.includes('KOT No: #1')`);
+  log('L6b dine-in Table 3 cart shows live KOT No preview #1 (P2-6)', kotPreview6 === true, 'preview=' + kotPreview6);
+  await clickEl(`document.getElementById('pos-complete')`, 'Complete dine-in sale');
+  await waitFor(`document.getElementById('bill-preview-overlay').style.display === 'flex'`, 10000, 'dine-in bill preview');
+  const bill6 = await ev(`document.getElementById('bill-preview-body').innerText`);
+  log('L6c dine-in sale completes -> bill SL-0001 prints KOT No: #1', /SL-0001/.test(bill6) && /KOT No: #1/.test(bill6), bill6.slice(0, 200).replace(/\n/g, ' | '));
+  await clickEl(`document.getElementById('bill-preview-close')`, 'close dine-in bill preview');
+  await sleep(300);
+  const kotCheck6 = await ev(`(() => { const s = DB.state.sales[DB.state.sales.length - 1]; const strip = (h) => (h || '').replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' '); const k1 = window.App.kotHtml(s.id); const k2 = window.App.kotHtml(s.id); const b1 = window.App.saleBillHtml(s); const b2 = window.App.saleBillHtml(s); return { kot1: /KOT No: #1/.test(strip(k1)), kotSame: k1 === k2, kotNoPrice: !/Rs 600/.test(strip(k1)), bill1: /KOT No: #1/.test(strip(b1)), billSame: b1 === b2 }; })()`);
+  log('L6d KOT number is idempotent: kotHtml + saleBillHtml re-derived twice give the same KOT No: #1, KOT carries no prices', kotCheck6.kot1 && kotCheck6.kotSame && kotCheck6.kotNoPrice && kotCheck6.bill1 && kotCheck6.billSame, JSON.stringify(kotCheck6));
+  await navTo('POS Settings');
+  const ps6 = await ev(`(() => { const t = document.getElementById('screen').innerText; return { printerCard: t.includes('Printer — Bill aur KOT Printer'), testBtn: !!document.getElementById('ps-test-print'), splitCard: t.includes('Split KOT — Stations'), splitToggle: !!document.getElementById('ps-split-on'), netCard: t.includes('Network Kitchen Printer'), netHost: (document.getElementById('ps-net-host') || {}).value === '', netPort: (document.getElementById('ps-net-port') || {}).value === '9100' }; })()`);
+  log('L6e POS Settings renders printer picker + Test Print + Split KOT station editor + network kitchen printer card (defaults host empty, port 9100)', ps6.printerCard && ps6.testBtn && ps6.splitCard && ps6.splitToggle && ps6.netCard && ps6.netHost && ps6.netPort, JSON.stringify(ps6));
+  await screenshot('15-pos-settings-v220.png');
+  await navTo('Sales Summary');
+  const ss6a = await ev(`(() => { const t = document.getElementById('screen').innerText; return { yesterday: t.includes('Yesterday'), last7: t.includes('Last 7 Days'), last30: t.includes('Last 30 Days'), tafseelBtn: !!document.querySelector('button[data-tab="tafseel"]') }; })()`);
+  log('L6f Sales Summary shows Yesterday / Last 7 Days / Last 30 Days presets + Tafseel tab button (R2/R1)', ss6a.yesterday && ss6a.last7 && ss6a.last30 && ss6a.tafseelBtn, JSON.stringify(ss6a));
+  await clickEl(`document.querySelector('button[data-tab="tafseel"]')`, 'Tafseel tab');
+  const ss6b = await ev(`(() => { const t = document.getElementById('screen').innerText; return { head: t.includes('Tafseel — Analytics'), busiest: t.includes('Busiest Hour') }; })()`);
+  log('L6g Tafseel tab renders analytics (Busiest Hour)', ss6b.head && ss6b.busiest, JSON.stringify(ss6b));
+  await screenshot('16-tafseel-v220.png');
+  await clickEl(`document.getElementById('logout-btn')`, 'logout counter launch 6');
+  await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 8000, 'login cards manager launch 6');
+  await loginAs('manager', '123');
+  await waitFor(`document.getElementById('logout-btn')`, 15000, 'manager logged in launch 6');
+  await navTo('Products');
+  const deals6 = await ev(`(() => { const t = document.getElementById('screen').innerText; return { card: t.includes('Deals — Components'), editBtn: !!document.querySelector('.deal-edit-btn') }; })()`);
+  log('L6h Products screen shows Deals — Components card with Edit Components (D1)', deals6.card && deals6.editBtn, JSON.stringify(deals6));
+  await clickEl(`document.querySelector('.deal-edit-btn')`, 'Edit Components');
+  await waitFor(`document.getElementById('item-form-overlay').style.display === 'flex'`, 8000, 'DealBuilder dialog');
+  const db6 = await ev(`(() => { const o = document.getElementById('item-form-overlay'); return { shown: o.style.display === 'flex', hasRows: o.innerText.includes('Menu Item') }; })()`);
+  log('L6i Deal Builder dialog opens (Menu Item / Custom / Inventory rows)', db6.shown && db6.hasRows, JSON.stringify(db6));
+  await clickEl(`document.getElementById('item-form-x')`, 'close DealBuilder');
+  await ev(`(() => { const r = DB.addExpense({ head: 'Bijli bill', amount: 500, categoryId: 2 }); DB.save(); return r.ok; })()`);
+  await navTo('Expenses');
+  const ex6 = await ev(`(() => { const t = document.getElementById('screen').innerText; return { catCard: t.includes('Expense Categories'), repCard: t.includes('Expense Report'), bars: document.querySelectorAll('.wd-bar-row').length, confirmOverlay: !!document.getElementById('confirm-overlay'), cats: (DB.listExpenseCategories() || []).length }; })()`);
+  log('L6j Expenses screen renders categories card (8 defaults) + report with bars + confirmDialog overlay exists (E1/E2)', ex6.catCard && ex6.repCard && ex6.bars > 0 && ex6.confirmOverlay && ex6.cats === 8, JSON.stringify(ex6));
+  await screenshot('17-expenses-v220.png');
+  try { await ev(`window.close()`); } catch (e) { /* page closing */ }
+  const exited6 = await waitForAppExit();
+  if (!exited6) { try { app.kill('SIGKILL'); } catch (e) {} }
+  log('L6k launch 6 closes cleanly', exited6 === true, 'exited=' + exited6);
+
+  log('zero console errors / exceptions across all 6 launches', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' ; '));
 } catch (e) {
   log('HARNESS ERROR: ' + e.message, false);
 } finally {

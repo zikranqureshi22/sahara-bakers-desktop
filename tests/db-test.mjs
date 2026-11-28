@@ -785,8 +785,8 @@ try {
       { id: 2, name: 'Manager', username: 'manager', pinHash: DB0.hashPin('123'), role: 'Manager', branchId: null, branchName: null, isActive: true },
     ];
     // Strip every v2.1.0 addition so the file looks like a real v2.0.0 file.
-    ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments', 'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales', 'batches', 'wastage', 'expenses', 'recipes'].forEach((t) => delete v2[t]);
-    ['v210Migrated', 'managerCanSeeCost', 'posServiceCharge', 'posBillCopies', 'kotEnabled', 'kotRemarks', 'backupFormatVersion'].forEach((k) => delete v2.settings[k]);
+    ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments', 'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales', 'batches', 'wastage', 'expenses', 'recipes', 'dealComponents', 'expenseCategories'].forEach((t) => delete v2[t]);
+    ['v210Migrated', 'managerCanSeeCost', 'posServiceCharge', 'posBillCopies', 'kotEnabled', 'kotRemarks', 'backupFormatVersion', 'v220Migrated', 'splitKot', 'kotStations', 'kotPrinterName', 'billPrinterName', 'savedPrinters', 'printerTestedAt', 'kotSeq'].forEach((k) => delete v2.settings[k]);
     const ch = v2.products.find((p) => p.id === 18);
     ch.price = 7500; ch.purchasePrice = 4000; // user-entered prices
     ch.branchStocks = [{ branchId: 'warehouse', qty: 7 }, { branchId: 2, qty: 0 }, { branchId: 3, qty: 0 }];
@@ -813,15 +813,21 @@ try {
   {
     const dir = freshDir();
     const DB = loadDB(dir); DB.load();
-    const newTables = ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments', 'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales', 'batches', 'wastage', 'expenses', 'recipes'];
+    const newTables = ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments', 'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales', 'batches', 'wastage', 'expenses', 'recipes', 'dealComponents'];
     const tablesEmpty = newTables.every((t) => Array.isArray(DB.state[t]) && DB.state[t].length === 0);
-    log('D-MIG2 fresh seed: 140 items, 3 logins, all 14 new tables empty, flags true, settings defaults present',
+    const cats = (DB.state.expenseCategories || []).map((c) => c.name);
+    log('D-MIG2 fresh seed: 140 items, 3 logins, all 15 new tables empty, expenseCategories = 8 web defaults, flags true, settings defaults present',
       DB.state.products.length === 140 && DB.state.appUsers.length === 3 && tablesEmpty &&
-      DB.state.settings.v210Migrated === true && DB.state.settings.managerCanSeeCost === false &&
+      JSON.stringify(cats) === JSON.stringify(['Kiraya', 'Bijli', 'Gas', 'Tankhwah', 'Kharidari', 'Marammat', 'Transport', 'Mutafarriq']) &&
+      DB.state.settings.v210Migrated === true && DB.state.settings.v220Migrated === true &&
+      DB.state.settings.managerCanSeeCost === false &&
       DB.state.settings.posBillCopies === 1 && DB.state.settings.kotEnabled === true &&
       DB.state.settings.posServiceCharge && DB.state.settings.posServiceCharge.type === 'flat' &&
-      DB.state.settings.backupFormatVersion === 2,
-      'products=' + DB.state.products.length + ' users=' + DB.state.appUsers.length + ' tablesEmpty=' + tablesEmpty);
+      DB.state.settings.backupFormatVersion === 2 &&
+      DB.state.settings.splitKot === false && Array.isArray(DB.state.settings.kotStations) &&
+      DB.state.settings.kotPrinterName === '' && DB.state.settings.billPrinterName === '' &&
+      Array.isArray(DB.state.settings.savedPrinters) && DB.state.settings.printerTestedAt === null,
+      'products=' + DB.state.products.length + ' users=' + DB.state.appUsers.length + ' tablesEmpty=' + tablesEmpty + ' cats=' + cats.join(','));
   }
 
   // ---- D-MIG3: id 96 exists (the plan's "id 96 absent" was wrong) ----
@@ -1345,6 +1351,511 @@ try {
     log('D-PHOTO1 every seed item with a non-null image has its file in assets/products/ (139 files); id 96 image null',
       withPhoto.length === 139 && missing.length === 0 && p96 && p96.image === null,
       'withPhoto=' + withPhoto.length + ' missing=' + missing.map((p) => p.id).join(','));
+  }
+
+   // ================= v2.2.0 cases =================
+  const todayStr = () => {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+
+  // ---- V220-MIG1: a real v2.1.0 file (no v220 tables/keys, old rows without new fields) migrates ----
+  {
+    const dir = freshDir();
+    const DB0 = loadDB(dir); DB0.load();
+    const v21 = goodState();
+    delete v21.dealComponents; delete v21.expenseCategories;
+    ['v220Migrated', 'splitKot', 'kotStations', 'kotPrinterName', 'billPrinterName', 'savedPrinters', 'printerTestedAt', 'kotSeq'].forEach((k) => delete v21.settings[k]);
+    v21.sales = [{ id: 1, saleNo: 1, orderType: 'takeaway', tableNo: null, branchId: null, paymentMethod: 'Cash', customerId: null, subtotal: 600, discount: 0, deliveryCharges: 0, serviceCharge: 0, total: 600, amountPaid: 600, clientRef: null, shiftId: null, orderNo: 1, cashierId: null, cashierName: '', voidedAt: null, voidedBy: null, note: '', recordedBy: '', occurredAt: '2026-11-27T10:00:00' }];
+    v21.expenses = [{ id: 1, head: 'Bijli', amount: 100, note: '', recordedBy: '', occurredAt: '2026-11-27T10:00:00' }];
+    v21.deletedSales = [{ id: 1, saleNo: 9, orderType: 'takeaway', paymentMethod: 'Cash', total: 100, deletedBy: 'Owner', occurredAt: '2026-11-27T10:00:00', deletedAt: '2026-11-27T11:00:00', snapshotJson: '{}' }];
+    v21.heldOrders = [{ id: 1, orderType: 'takeaway', tableNo: null, branchId: null, linesJson: '[]', note: '', recordedBy: '', createdAt: '2026-11-27T10:00:00' }];
+    writeState(dir, v21);
+    const DB = loadDB(dir); DB.load();
+    const p64 = DB.state.products.find((p) => p.id === 64);
+    const cats = (DB.state.expenseCategories || []).map((c) => c.name);
+    DB.load(); // second load: migration must NOT re-run
+    log('V220-MIG1 v2.1.0 file migrates: dealComponents [] + expenseCategories 8 defaults seeded, v220 flag true, old sale/expense/deleted/held rows get new fields filled (flat/null/false), Fajita price 600 unchanged, no re-run',
+      DB.state.settings.v220Migrated === true &&
+      Array.isArray(DB.state.dealComponents) && DB.state.dealComponents.length === 0 &&
+      JSON.stringify(cats) === JSON.stringify(['Kiraya', 'Bijli', 'Gas', 'Tankhwah', 'Kharidari', 'Marammat', 'Transport', 'Mutafarriq']) &&
+      DB.state.settings.splitKot === false && Array.isArray(DB.state.settings.kotStations) &&
+      DB.state.settings.kotPrinterName === '' && DB.state.settings.billPrinterName === '' &&
+      DB.state.sales[0].discountType === 'flat' && DB.state.sales[0].discountPercent === null && DB.state.sales[0].saveKotNoPrint === false &&
+      DB.state.expenses[0].categoryId === null && DB.state.expenses[0].category === '' && DB.state.expenses[0].shiftId === null &&
+      DB.state.deletedSales[0].reason === '' && DB.state.heldOrders[0].saveKotNoPrint === false &&
+      p64.price === 600 && p64.purchaseUnit === null && p64.usageUnit === null && p64.conversionFactor === null &&
+      DB.state.expenseCategories.length === 8,
+      'cats=' + cats.join(',') + ' sale=' + JSON.stringify({ t: DB.state.sales[0].discountType, p: DB.state.sales[0].discountPercent }) + ' p64price=' + p64.price);
+  }
+
+  // ---- V220-I2a: unit pair via updateItem + dual display + conversions ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const bad = DB.updateItem(64, { conversionFactor: 0 }, ownerUser(DB));
+    const res = DB.updateItem(64, { purchaseUnit: 'Carton', usageUnit: 'Bottle', conversionFactor: 24 }, ownerUser(DB));
+    const p = DB.state.products.find((x) => x.id === 64);
+    const pair = DB.unitPairOf(p);
+    log('V220-I2a updateItem sets Carton->Bottle x24 (factor 0 rejected, purchasePrice still dropped): pair Carton/Bottle/24, dual "2 Carton (48 Bottle)", 2 Carton = 48 Bottle, 48 Bottle = 2 Carton',
+      bad.ok === false && res.ok === true &&
+      pair.purchaseUnit === 'Carton' && pair.usageUnit === 'Bottle' && pair.factor === 24 &&
+      DB.dualDisplayFor(p, 48) === '2 Carton (48 Bottle)' &&
+      DB.convertPurchaseQty(p, 2) === 48 && DB.convertToPurchaseQty(p, 48) === 2,
+      'pair=' + JSON.stringify(pair) + ' dual=' + DB.dualDisplayFor(p, 48));
+  }
+
+  // ---- V220-I2b: default pair is unit/1, dual display null ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const p = DB.state.products.find((x) => x.id === 64);
+    const pair = DB.unitPairOf(p);
+    log('V220-I2b fresh item (no pair set): purchaseUnit = usageUnit = unit (Piece(s)), factor 1, dualDisplay null',
+      pair.purchaseUnit === 'Piece(s)' && pair.usageUnit === 'Piece(s)' && pair.factor === 1 && DB.dualDisplayFor(p, 10) === null,
+      'pair=' + JSON.stringify(pair));
+  }
+
+  // ---- V220-I3: stock states out/low/ok/none + listLowStock ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    DB.updateItem(64, { lowThreshold: 5 }, ownerUser(DB));
+    const p = DB.state.products.find((x) => x.id === 64);
+    const out = DB.stockStateFor(p, DB.WAREHOUSE_ID);
+    const lowList0 = DB.listLowStock().find((r) => r.productId === 64);
+    DB.setStock(p, DB.WAREHOUSE_ID, 3);
+    const low = DB.stockStateFor(p, DB.WAREHOUSE_ID);
+    DB.setStock(p, DB.WAREHOUSE_ID, 10);
+    const ok = DB.stockStateFor(p, DB.WAREHOUSE_ID);
+    const lowListOk = DB.listLowStock().find((r) => r.productId === 64);
+    const branchNone = DB.stockStateFor(p, 2);
+    log('V220-I3 threshold 5: stock 0 = out (in low list), 3 = low, 10 = ok (out of low list), branch with 0 stock = none',
+      out === 'out' && lowList0 && lowList0.state === 'out' && lowList0.limit === 5 &&
+      low === 'low' && ok === 'ok' && lowListOk === undefined && branchNone === 'none',
+      'out=' + out + ' low=' + low + ' ok=' + ok + ' branch=' + branchNone);
+  }
+
+  // ---- V220-D1a: deal builder save/get + validation ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const res = DB.saveDealComponents(140, [
+      { kind: 'menu', refItemId: 64, quantity: 1 },
+      { kind: 'custom', name: 'Extra Sauce', quantity: 1, unit: 'Pcs' },
+      { kind: 'inventory', refItemId: 15, quantity: 0.5 },
+    ]);
+    const comps = DB.getDealComponents(140);
+    const badMenu = DB.saveDealComponents(140, [{ kind: 'menu', refItemId: 15, quantity: 1 }]);
+    const badInv = DB.saveDealComponents(140, [{ kind: 'inventory', refItemId: 64, quantity: 1 }]);
+    const badCustom = DB.saveDealComponents(140, [{ kind: 'custom', name: '  ', quantity: 1 }]);
+    const badDeal = DB.saveDealComponents(15, [{ kind: 'custom', name: 'X', quantity: 1 }]);
+    log('V220-D1a deal 140 components saved in order (menu Fajita S / custom Extra Sauce / inventory Flour 0.5, names+units snapshotted); menu-raw, inventory-finished, nameless custom, raw deal all rejected',
+      res.ok === true && comps.length === 3 &&
+      comps[0].kind === 'menu' && comps[0].name === 'Fajita S' && comps[0].quantity === 1 &&
+      comps[1].kind === 'custom' && comps[1].name === 'Extra Sauce' && comps[1].refItemId === null &&
+      comps[2].kind === 'inventory' && comps[2].name === 'Flour' && comps[2].quantity === 0.5 &&
+      badMenu.ok === false && badInv.ok === false && badCustom.ok === false && badDeal.ok === false &&
+      DB.getDealComponents(140).length === 3,
+      'comps=' + JSON.stringify(comps.map((c) => c.kind + ':' + c.name)));
+  }
+
+  // ---- V220-D1b: deal sale deducts inventory component only; bill shows scaled components ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 140, 5); stockUp(DB, 15, 10); stockUp(DB, 64, 10);
+    DB.saveDealComponents(140, [
+      { kind: 'menu', refItemId: 64, quantity: 1 },
+      { kind: 'custom', name: 'Extra Sauce', quantity: 1, unit: 'Pcs' },
+      { kind: 'inventory', refItemId: 15, quantity: 0.5 },
+    ]);
+    openShift(DB);
+    const res = DB.createSale({ lines: [{ productId: 140, qty: 2 }], clientRef: 'deal-sale-1', recordedBy: 'Test' });
+    const flour = DB.state.products.find((p) => p.id === 15);
+    const deal = DB.state.products.find((p) => p.id === 140);
+    const fajita = DB.state.products.find((p) => p.id === 64);
+    const dealMove = DB.state.stockMovements.find((m) => String(m.reason || '').includes('Deal hissa'));
+    const bill = DB.getSaleBill(res.sale.id);
+    log('V220-D1b deal sale 2x Burger Deal 1 (500): total 1000, deal stock 5->3, Flour 10->9 (0.5x2), Fajita/menu stock untouched, "Deal hissa" movement, bill line carries 3 scaled components',
+      res.ok === true && res.sale.total === 1000 &&
+      DB.stockOf(deal, DB.WAREHOUSE_ID) === 3 && DB.stockOf(flour, DB.WAREHOUSE_ID) === 9 &&
+      DB.stockOf(fajita, DB.WAREHOUSE_ID) === 10 &&
+      dealMove && dealMove.qty === -1 && dealMove.reference === 'SL-0001' &&
+      bill.lines[0].components.length === 3 && bill.lines[0].components[2].quantity === 1,
+      'flour=' + DB.stockOf(flour, DB.WAREHOUSE_ID) + ' deal=' + DB.stockOf(deal, DB.WAREHOUSE_ID) + ' move=' + (dealMove && dealMove.reason));
+  }
+
+  // ---- V220-D1c: short inventory component rejects the whole sale ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 140, 5); stockUp(DB, 15, 0.4);
+    DB.saveDealComponents(140, [{ kind: 'inventory', refItemId: 15, quantity: 0.5 }]);
+    openShift(DB);
+    const res = DB.createSale({ lines: [{ productId: 140, qty: 2 }], clientRef: 'deal-short-1', recordedBy: 'Test' });
+    const flour = DB.state.products.find((p) => p.id === 15);
+    log('V220-D1c deal needs Flour 1 but only 0.4 in stock: sale rejected, no sale row, Flour still 0.4, no movement',
+      res.ok === false && DB.state.sales.length === 0 && DB.stockOf(flour, DB.WAREHOUSE_ID) === 0.4 &&
+      DB.state.stockMovements.length === 0,
+      'message=' + res.message);
+  }
+
+  // ---- V220-D1d: voiding a deal sale returns the raw component stock too ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 140, 5); stockUp(DB, 15, 10);
+    DB.saveDealComponents(140, [{ kind: 'inventory', refItemId: 15, quantity: 0.5 }]);
+    openShift(DB);
+    const res = DB.createSale({ lines: [{ productId: 140, qty: 2 }], clientRef: 'deal-void-1', recordedBy: 'Test' });
+    const v = DB.voidSale(res.sale.id, ownerUser(DB));
+    const flour = DB.state.products.find((p) => p.id === 15);
+    const deal = DB.state.products.find((p) => p.id === 140);
+    log('V220-D1d void deal sale: Flour 9->10 and deal 3->5 (both back), no Sale movements left',
+      v.ok === true && DB.stockOf(flour, DB.WAREHOUSE_ID) === 10 && DB.stockOf(deal, DB.WAREHOUSE_ID) === 5 &&
+      DB.state.stockMovements.filter((m) => String(m.reason || '').indexOf('Sale') === 0).length === 0,
+      'flour=' + DB.stockOf(flour, DB.WAREHOUSE_ID) + ' deal=' + DB.stockOf(deal, DB.WAREHOUSE_ID));
+  }
+
+  // ---- V220-E1a: expense categories CRUD ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const list0 = DB.listExpenseCategories();
+    const dup = DB.addExpenseCategory('kiraya');
+    const add = DB.addExpenseCategory('Test Cat');
+    const exp = DB.addExpense({ head: 'Bijli bill', amount: 500, category: 'Bijli', recordedBy: 'Test' });
+    const expCat = exp.expense.category; // capture BEFORE the rename below mutates the same row
+    const expCatId = exp.expense.categoryId;
+    const used = DB.listExpenseCategories().find((c) => c.name === 'Bijli');
+    const delUsed = DB.deleteExpenseCategory(used.id);
+    const ren = DB.renameExpenseCategory(used.id, 'Bijli Paani');
+    const expAfter = DB.state.expenses.find((e) => e.id === exp.expense.id);
+    const delFree = DB.deleteExpenseCategory(add.category.id);
+    log('V220-E1a categories: 8 defaults, duplicate Kiraya rejected, add/rename/delete work; used category delete refused; rename moves the expense to the new name',
+      list0.length === 8 && list0[0].usedCount === 0 && dup.ok === false && add.ok === true &&
+      exp.ok === true && expCat === 'Bijli' && expCatId === used.id &&
+      used.usedCount === 1 && delUsed.ok === false && ren.ok === true &&
+      expAfter.category === 'Bijli Paani' && delFree.ok === true &&
+      DB.listExpenseCategories().length === 8,
+      'cats=' + DB.listExpenseCategories().map((c) => c.name).join(','));
+  }
+
+  // ---- V220-E1b: addExpense categoryId + backdated + list/report filters ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const t = todayStr();
+    const cat = DB.listExpenseCategories().find((c) => c.name === 'Bijli');
+    const e1 = DB.addExpense({ head: 'Bijli', amount: 500, categoryId: cat.id, occurredAt: t + 'T09:00:00', recordedBy: 'Test' });
+    const e2 = DB.addExpense({ head: 'Kiraya', amount: 1000, category: 'Kiraya', occurredAt: t + 'T10:00:00', recordedBy: 'Test' });
+    const badCat = DB.addExpense({ head: 'X', amount: 10, categoryId: 9999 });
+    const sh = openShift(DB);
+    const e3 = DB.addExpense({ head: 'Shift kharcha', amount: 200, category: 'Mutafarriq', shiftId: sh.shift.id, recordedBy: 'Test' });
+    const byShift = DB.listExpenses({ shiftId: sh.shift.id });
+    const rep = DB.getExpenseReport({ from: t, to: t });
+    const repShift = DB.getExpenseReport({ from: t, to: t, shiftId: sh.shift.id });
+    log('V220-E1b expense: categoryId snapshots name, backdated occurredAt kept, bad categoryId rejected; shift filter lists 1; report grand 1700 / 3 rows, byCategory 3, shift report 200 / 1',
+      e1.ok === true && e1.expense.category === 'Bijli' && e1.expense.occurredAt === t + 'T09:00:00' &&
+      e2.ok === true && e2.expense.categoryId != null && badCat.ok === false &&
+      e3.ok === true && byShift.length === 1 && byShift[0].head === 'Shift kharcha' &&
+      rep.grandTotal === 1700 && rep.count === 3 && rep.byCategory.length === 3 &&
+      repShift.grandTotal === 200 && repShift.count === 1,
+      'rep=' + JSON.stringify({ g: rep.grandTotal, c: rep.count, s: repShift.grandTotal }));
+  }
+
+  // ---- V220-R1: detailed summary analytics ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const t = todayStr();
+    stockUp(DB, 64, 10); stockUp(DB, 65, 10);
+    const cust = DB.addKhataCustomer({ name: 'Ahmed', phone: '03001234567' });
+    openShift(DB);
+    const s1 = DB.createSale({ lines: [{ productId: 64, qty: 1 }], paymentMethod: 'Khata', customerId: cust.customer.id, occurredAt: t + 'T10:00:00', clientRef: 'r1-1', recordedBy: 'Test' });
+    const s2 = DB.createSale({ lines: [{ productId: 65, qty: 1 }], paymentMethod: 'Khata', customerId: cust.customer.id, occurredAt: t + 'T14:30:00', clientRef: 'r1-2', recordedBy: 'Test' });
+    const d = DB.getDetailedSummary({ from: t, to: t });
+    log('V220-R1 detailed summary: 2 Khata bills of 600, AOV 600, 2 unique items, topItems 2x600, hour 10 + 14, busiest 10, weekday counts 2, Khata share 100%, top customer 2 bills, repeat count 1',
+      s1.ok === true && s2.ok === true && d.billCount === 2 && d.totalAmount === 1200 &&
+      d.averageOrderValue === 600 && d.uniqueItems === 2 && d.topItems.length === 2 &&
+      d.byHour[10].count === 1 && d.byHour[14].count === 1 && d.busiestHour === 10 &&
+      d.byWeekday.reduce((a, w) => a + w.count, 0) === 2 &&
+      d.byPayment.length === 1 && d.byPayment[0].method === 'Khata' && d.byPayment[0].share === 100 &&
+      d.topKhataCustomers[0].bills === 2 && d.repeatCustomerCount === 1,
+      'd=' + JSON.stringify({ bills: d.billCount, aov: d.averageOrderValue, busiest: d.busiestHour, repeat: d.repeatCustomerCount }));
+  }
+
+  // ---- V220-Q3a: % discount math + stamping ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10);
+    openShift(DB);
+    const res = DB.createSale({ lines: [{ productId: 64, qty: 2 }], discountType: 'percent', discountPercent: 20, clientRef: 'pct-1', recordedBy: 'Test' });
+    const bad = DB.createSale({ lines: [{ productId: 64, qty: 1 }], discountType: 'percent', discountPercent: 101, clientRef: 'pct-2', recordedBy: 'Test' });
+    log('V220-Q3a 20% off 1200: discount 240, total 960, type percent + 20 stamped; 101% rejected, no second sale',
+      res.ok === true && res.sale.subtotal === 1200 && res.sale.discount === 240 && res.sale.total === 960 &&
+      res.sale.discountType === 'percent' && res.sale.discountPercent === 20 &&
+      bad.ok === false && DB.state.sales.length === 1,
+      'discount=' + (res.sale && res.sale.discount) + ' total=' + (res.sale && res.sale.total));
+  }
+
+  // ---- V220-Q3b: flat is still the default ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10);
+    openShift(DB);
+    const res = DB.createSale({ lines: [{ productId: 64, qty: 2 }], discount: 100, clientRef: 'flat-1', recordedBy: 'Test' });
+    log('V220-Q3b no discountType given: flat by default, discount 100, total 1100, discountPercent null',
+      res.ok === true && res.sale.discountType === 'flat' && res.sale.discountPercent === null &&
+      res.sale.discount === 100 && res.sale.total === 1100,
+      'type=' + res.sale.discountType + ' total=' + res.sale.total);
+  }
+
+  // ---- V220-P4: Split KOT stations + grouping ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const save = DB.saveKotStations([
+      { id: 'k1', name: 'Kitchen', categories: ['Pizza', 'Burger'] },
+      { id: 'k2', name: 'Bar', categories: ['Cold Drinks', 'Pizza'], printerName: 'Bar-Printer' },
+    ]);
+    DB.state.settings.splitKot = true;
+    const slips = DB.groupKotLines([
+      { itemId: 64, name: 'Fajita S', category: 'sp Pizza', quantity: 1 },
+      { itemId: 65, name: 'Malai Boti', category: 'Burger', quantity: 2 },
+      { itemId: 100, name: 'Drink', category: 'Cold Drinks', quantity: 1 },
+    ]);
+    DB.state.settings.splitKot = false;
+    const single = DB.groupKotLines([
+      { itemId: 64, name: 'Fajita S', category: 'sp Pizza', quantity: 1 },
+      { itemId: 100, name: 'Drink', category: 'Cold Drinks', quantity: 1 },
+    ]);
+    log('V220-P4 Split KOT: duplicate Pizza dropped from Bar (first station wins); split ON gives Kitchen slip (sp Pizza unmatched -> first station + Burger) and Bar slip (Cold Drinks, Bar-Printer); split OFF gives one slip',
+      save.ok === true && save.stations[1].categories.length === 1 && save.stations[1].categories[0] === 'Cold Drinks' &&
+      slips.length === 2 && slips[0].stationName === 'Kitchen' && slips[0].lines.length === 2 &&
+      slips[1].stationName === 'Bar' && slips[1].lines.length === 1 && slips[1].printerName === 'Bar-Printer' &&
+      single.length === 1 && single[0].stationName === null && single[0].lines.length === 2,
+      'slips=' + JSON.stringify(slips.map((s) => s.stationName + ':' + s.lines.length)));
+  }
+
+  // ---- V220-P1: printer picker + test print stamp ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const b = DB.setPrinter('HP-80');
+    const k = DB.setPrinter({ name: 'KOT-58', kind: 'kot' });
+    const bad = DB.setPrinter({ name: 'X'.repeat(121), kind: 'bill' });
+    const t = DB.recordPrinterTest();
+    const ps = DB.getPrinterSettings();
+    log('V220-P1 printer picker: bill HP-80 sets printerName + billPrinterName, kot KOT-58 sets kotPrinterName, savedPrinters keeps both, 121-char name rejected, Test Print stamps printerTestedAt',
+      b.ok === true && ps.printerName === 'HP-80' && ps.billPrinterName === 'HP-80' &&
+      k.ok === true && ps.kotPrinterName === 'KOT-58' &&
+      ps.savedPrinters[0] === 'KOT-58' && ps.savedPrinters.indexOf('HP-80') !== -1 &&
+      bad.ok === false && t.ok === true && ps.printerTestedAt === t.printerTestedAt && ps.printerTestedAt != null,
+      'printers=' + JSON.stringify(ps));
+  }
+
+  // ---- V220-P22: Save KOT No Print flag on held orders and sales ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const h = DB.holdOrder({ orderType: 'dine_in', tableNo: 2, lines: [{ itemId: 64, qty: 1 }], saveKotNoPrint: true, recordedBy: 'Test' });
+    const heldFlag = h.heldOrder.saveKotNoPrint; // capture BEFORE the toggle below mutates the same row
+    const cart = DB.resumeHoldOrder(h.heldOrder.id);
+    const t1 = DB.setHeldOrderKotNoPrint(h.heldOrder.id, false);
+    stockUp(DB, 64, 10);
+    openShift(DB);
+    const s = DB.createSale({ lines: [{ productId: 64, qty: 1 }], saveKotNoPrint: true, clientRef: 'kotnp-1', recordedBy: 'Test' });
+    const saleFlag = s.sale.saveKotNoPrint; // capture BEFORE the toggle below mutates the same row
+    const t2 = DB.setSaleKotNoPrint(s.sale.id, false);
+    log('V220-P22 Save KOT No Print: hold order flag true + resume carries it, toggle off works; sale flag true on create, toggle off works',
+      h.ok === true && heldFlag === true && cart.cart.saveKotNoPrint === true &&
+      t1.ok === true && t1.heldOrder.saveKotNoPrint === false &&
+      s.ok === true && saleFlag === true && t2.ok === true && t2.sale.saveKotNoPrint === false,
+      'held=' + heldFlag + ' sale=' + saleFlag);
+  }
+
+  // ---- V220-P26: incremental KOT numbering per table ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const sigA = DB.kotSignature([{ itemId: 64, qty: 1 }]);
+    const sigB = DB.kotSignature([{ itemId: 64, qty: 2 }]);
+    const n1 = DB.nextKotNo(3, 5, sigA);
+    const n2 = DB.nextKotNo(3, 5, sigA);
+    const n3 = DB.nextKotNo(3, 5, sigB);
+    const n4 = DB.nextKotNo(3, 7, sigA);
+    DB.clearKotSeq(3);
+    const n5 = DB.nextKotNo(3, 5, sigA);
+    const bad = DB.nextKotNo(null, 5, sigA);
+    log('V220-P26 KOT numbering: same cart signature repeats 5, changed cart -> 6, new base 7 -> 7, clear resets to 5; signature is sorted item:qty',
+      sigA === '64:1' && sigB === '64:2' &&
+      n1.kotNo === 5 && n2.kotNo === 5 && n3.kotNo === 6 && n4.kotNo === 7 && n5.kotNo === 5 && bad.ok === false,
+      'n=' + [n1.kotNo, n2.kotNo, n3.kotNo, n4.kotNo, n5.kotNo].join(','));
+  }
+
+  // ---- V220-P24: delete-sale reason ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10);
+    openShift(DB);
+    const s1 = DB.createSale({ lines: [{ productId: 64, qty: 1 }], clientRef: 'del-r1', recordedBy: 'Test' });
+    const d1 = DB.deleteSale(s1.sale.id, ownerUser(DB), 'mistake');
+    const s2 = DB.createSale({ lines: [{ productId: 64, qty: 1 }], clientRef: 'del-r2', recordedBy: 'Test' });
+    const d2 = DB.deleteSale(s2.sale.id, ownerUser(DB));
+    const rows = DB.state.deletedSales;
+    log('V220-P24 delete with reason "mistake" stamps it on the deletedSales row and the return; delete without reason stores empty string',
+      d1.ok === true && d1.deleted.reason === 'mistake' && rows[0].reason === 'mistake' &&
+      d2.ok === true && rows[1].reason === '' && DB.state.sales.length === 0,
+      'reasons=' + rows.map((r) => JSON.stringify(r.reason)).join(','));
+  }
+
+  // ---- V220-P23: repeat-customer lookup by phone ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const c = DB.addKhataCustomer({ name: 'Ahmed', phone: '0336 8347648' });
+    const f1 = DB.findKhataCustomerByPhone('03368347648');
+    const f2 = DB.findKhataCustomerByPhone('+92 336 8347648');
+    const f3 = DB.findKhataCustomerByPhone('03000000000');
+    log('V220-P23 phone lookup: exact digits match, +92 prefix matches on last 10 digits, unknown number returns ok:false',
+      c.ok === true && f1.ok === true && f1.customer.id === c.customer.id &&
+      f2.ok === true && f2.customer.id === c.customer.id && f3.ok === false,
+      'f1=' + f1.ok + ' f2=' + f2.ok + ' f3=' + f3.ok);
+  }
+
+  // ---- V220-M1a: menu export/import round-trip + dedupe ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const exp = DB.exportMenu();
+    const re = DB.importMenu(exp);
+    const add = DB.importMenu({ app: 'sahara-bakers-menu', version: 1, exportedAt: new Date().toISOString(),
+      items: [{ name: 'Naya Item', category: 'Burger', price: 250, unit: 'Pcs', sku: null }] });
+    const added = DB.state.products.find((p) => p.name === 'Naya Item');
+    const again = DB.importMenu({ app: 'sahara-bakers-menu', version: 1, exportedAt: new Date().toISOString(),
+      items: [{ name: 'Naya Item', category: 'Burger', price: 999, unit: 'Pcs', sku: null }] });
+    const bad = DB.importMenu({ app: 'rara-menu', version: 1, items: [] });
+    log('V220-M1a menu export (app sahara-bakers-menu v1, 112 finished only) re-imports as all-skipped; new item adds at 250/stock 0; re-import skips it (price stays 250, never overwritten); wrong app rejected',
+      exp.app === 'sahara-bakers-menu' && exp.version === 1 && exp.items.length === 112 &&
+      exp.items.every((i) => i.price === null || typeof i.price === 'number') &&
+      re.ok === true && re.added === 0 && re.skipped === 112 &&
+      add.ok === true && add.added === 1 && added && added.price === 250 && added.stock === 0 &&
+      again.ok === true && again.added === 0 && again.skipped === 1 && added.price === 250 &&
+      bad.ok === false && DB.state.products.filter((p) => p.name === 'Naya Item').length === 1,
+      'export=' + exp.items.length + ' reAdded=' + re.added + ' add=' + add.added);
+  }
+
+  // ---- V220-M1b: menu import accepts a JSON string ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const r = DB.importMenu(JSON.stringify({ app: 'sahara-bakers-menu', version: 1, items: [{ name: 'String Item', category: 'Fries', price: 100, unit: 'Pcs', sku: null }] }));
+    const badJson = DB.importMenu('{oops');
+    log('V220-M1b menu import from JSON string adds the item; bad JSON rejected with nothing added',
+      r.ok === true && r.added === 1 && DB.state.products.some((p) => p.name === 'String Item') && badJson.ok === false,
+      'added=' + r.added + ' badOk=' + badJson.ok);
+  }
+
+  // ---- V220-M2a: CSV bulk import — add/update by id or name, never inventing prices ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const r1 = DB.importProductsCSV([{ name: 'CSV Cake', category: 'Chocolate', type: 'finished', unit: 'Pcs', price: 500 }]);
+    const cake = DB.state.products.find((p) => p.name === 'CSV Cake');
+    const priceAfterR1 = cake && cake.price; // capture BEFORE later updates change the same row
+    const r2 = DB.importProductsCSV([{ name: 'CSV Cake', price: '' }]);
+    const priceAfterR2 = cake.price; // empty-price update must leave 500
+    const r3 = DB.importProductsCSV([{ id: cake.id, price: 600 }]);
+    const priceAfterR3 = cake.price; // id update must set 600
+    const r4 = DB.importProductsCSV([{ name: 'CSV Cake', price: 700 }, { name: 'CSV Cake', price: 800 }]);
+    DB.updateItem(64, { sku: 'SKU64' }, ownerUser(DB));
+    const r5 = DB.importProductsCSV([{ name: 'Other Item', sku: 'SKU64', price: 100 }, { name: '', price: 100 }]);
+    const r6 = DB.importProductsCSV('name,category,type,unit,price,purchase price,sku\nText Cake,Chocolate,finished,Pcs,300,,\n');
+    const textCake = DB.state.products.find((p) => p.name === 'Text Cake');
+    log('V220-M2a CSV import: new item added at 500; empty price update leaves 500; id update sets 600; same-batch dup name updates (700 then 800); SKU clash + nameless row skipped; CSV text adds Text Cake at 300 with purchasePrice null',
+      r1.added === 1 && cake && priceAfterR1 === 500 && cake.stock === 0 && cake.purchasePrice === null &&
+      r2.updated === 1 && priceAfterR2 === 500 &&
+      r3.updated === 1 && priceAfterR3 === 600 &&
+      r4.added === 0 && r4.updated === 2 && cake.price === 800 &&
+      r5.skipped.length === 2 && r5.added === 0 &&
+      r6.added === 1 && textCake && textCake.price === 300 && textCake.purchasePrice === null,
+      'cake=' + cake.price + ' textCake=' + (textCake && textCake.price) + ' skipped=' + r5.skipped.length);
+  }
+
+  // ---- V220-I5: inventory counts + required-vs-have ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const c0 = DB.inventoryCounts();
+    const rec = DB.saveRecipe({ finishProductId: 40, name: 'Gulab Test', lines: [{ productId: 15, qty: 2 }], createdBy: 'Test' });
+    const flour = DB.state.products.find((p) => p.id === 15);
+    DB.setStock(flour, DB.WAREHOUSE_ID, 1);
+    const short = DB.requiredVsHave().find((r) => r.productId === 15);
+    DB.setStock(flour, DB.WAREHOUSE_ID, 5);
+    const okRow = DB.requiredVsHave().find((r) => r.productId === 15);
+    const c1 = DB.inventoryCounts();
+    log('V220-I5 inventory counts: 140 total (28 raw / 112 finished, 98 priced / 42 unpriced), fresh seed all 140 out of stock; recipe Flour 2/unit: have 1 -> shortfall 1 (short), have 5 -> ok; out count drops by 1',
+      c0.totalProducts === 140 && c0.rawCount === 28 && c0.finishedCount === 112 &&
+      c0.pricedCount === 98 && c0.unpricedCount === 42 && c0.outOfStockCount === 140 && c0.lowStockCount === 140 &&
+      rec.ok === true && short && short.required === 2 && short.have === 1 && short.shortfall === 1 && short.state === 'short' &&
+      okRow && okRow.state === 'ok' && okRow.shortfall === 0 && c1.outOfStockCount === 139,
+      'short=' + JSON.stringify(short) + ' okRow=' + JSON.stringify(okRow));
+  }
+
+  // ---- V220-T1: custom staff roles ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const custom = DB.addStaff({ name: 'Ali', role: 'Head Chef', phone: '0300' });
+    const preset = DB.addStaff({ name: 'Bilal', role: 'Waiter' });
+    const def = DB.addStaff({ name: 'Usman' });
+    const long = DB.addStaff({ name: 'X', role: 'A'.repeat(41) });
+    log('V220-T1 staff roles: custom "Head Chef" accepted, preset Waiter ok, no role defaults to Cashier, 41-char role rejected',
+      custom.ok === true && custom.staff.role === 'Head Chef' &&
+      preset.ok === true && preset.staff.role === 'Waiter' &&
+      def.ok === true && def.staff.role === 'Cashier' && long.ok === false,
+      'roles=' + [custom.staff && custom.staff.role, def.staff && def.staff.role].join(','));
+  }
+
+  // ---- V220-E5: shift-start filter — summary by shift + close shift counts linked godown expenses ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10);
+    const sh = openShift(DB, 5000);
+    const sale = DB.createSale({ lines: [{ productId: 64, qty: 1 }], clientRef: 'e5-1', recordedBy: 'Test' });
+    const sumShift = DB.getSalesSummary({ shiftId: sh.shift.id });
+    const sumOther = DB.getSalesSummary({ shiftId: 9999 });
+    DB.addShiftExpense({ shiftId: sh.shift.id, amount: 100, note: 'Shift', recordedBy: 'Test' });
+    DB.addExpense({ head: 'Godown shift kharcha', amount: 50, category: 'Mutafarriq', shiftId: sh.shift.id, recordedBy: 'Test' });
+    const close = DB.closeShift({ shiftId: sh.shift.id, countedDrawer: 5450, recordedBy: 'Test' });
+    log('V220-E5 shift filter: summary for this shift has 1 bill / 600, other shift has 0; close shift expensesTotal = 100 (shift) + 50 (linked godown) = 150, expected drawer 5450, difference 0',
+      sale.ok === true && sumShift.bills === 1 && sumShift.totalSales === 600 &&
+      sumOther.bills === 0 && sumOther.totalSales === 0 &&
+      close.ok === true && close.shift.closing.expensesTotal === 150 &&
+      close.shift.closing.expectedDrawer === 5450 && close.shift.closing.difference === 0,
+      'expenses=' + (close.shift.closing && close.shift.closing.expensesTotal) + ' diff=' + (close.shift.closing && close.shift.closing.difference));
+  }
+
+  // ---- V220-BKP: importBackup of a v2.1.0-format state fills the new tables/keys ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const v21 = goodState();
+    delete v21.dealComponents; delete v21.expenseCategories;
+    ['v220Migrated', 'splitKot', 'kotStations', 'kotPrinterName', 'billPrinterName', 'savedPrinters', 'printerTestedAt', 'kotSeq'].forEach((k) => delete v21.settings[k]);
+    const r = DB.importBackup(v21);
+    const cats = DB.listExpenseCategories();
+    log('V220-BKP importBackup of v2.1.0 state: ok, new tables exist as [], v220 flag set, categories seed on demand (8)',
+      r.ok === true && Array.isArray(DB.state.dealComponents) && DB.state.dealComponents.length === 0 &&
+      Array.isArray(DB.state.expenseCategories) && DB.state.settings.v220Migrated === true &&
+      DB.state.settings.splitKot === false && cats.length === 8,
+      'importOk=' + r.ok + ' cats=' + cats.length);
   }
 
 } catch (e) {
