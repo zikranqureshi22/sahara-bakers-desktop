@@ -73,12 +73,19 @@ function renderRaw(container) {
     const rows = list.map((p) => {
       const qty = window.App.totalStock(p);
       const avail = window.App.stockOf(p, warehouseId);
-      const low = window.App.isLowStock(p);
+      // v2.2.0 (I3): Warehouse haalat — 'out' (Khatam) / 'low' (Kam
+      // Stock) / 'ok'. (I2): unit pair + dual display.
+      const whState = DB.stockStateFor ? DB.stockStateFor(p, warehouseId) : (window.App.isLowStock(p) ? 'low' : 'ok');
+      const low = whState === 'low' || whState === 'out';
+      const lowLabel = whState === 'out' ? 'Khatam' : 'Kam Stock';
+      const pair = DB.unitPairOf ? DB.unitPairOf(p) : null;
+      const pairText = (pair && pair.factor !== 1) ? '<br><span class="muted">' + esc(pair.purchaseUnit) + ' → ' + esc(pair.usageUnit) + ' × ' + pair.factor + '</span>' : '';
+      const dual = DB.dualDisplayFor ? DB.dualDisplayFor(p, qty) : null;
       return '<tr data-id="' + esc(p.id) + '" class="' + (low ? 'low-row' : '') + '">' +
         '<td>' + thumb(p) + '</td>' +
         '<td><b>' + esc(p.name) + '</b><br><span class="muted">' + esc(p.category || '') + '</span></td>' +
-        '<td>' + esc(p.unit || '') + '</td>' +
-        '<td><b>' + qty + '</b>' + (low ? ' <span class="low-tag">Kam Stock</span>' : '') + '</td>' +
+        '<td>' + esc(p.unit || '') + pairText + '</td>' +
+        '<td><b>' + qty + '</b>' + (dual ? '<br><span class="muted">' + esc(dual) + '</span>' : '') + (low ? ' <span class="low-tag">' + lowLabel + '</span>' : '') + '</td>' +
         '<td><b>' + avail + '</b> ' + esc(p.unit || '') + ' <span class="muted">(godown)</span></td>' +
         // v2.1.0 — Purchase Price sirf canSeeCost() walon ko dikhe,
         // warna "—" (blank cost bhi "—").
@@ -141,14 +148,24 @@ function renderRaw(container) {
     form.appendChild(el('<label>Name</label>')); form.appendChild(nameIn);
     form.appendChild(el('<label>Category</label>')); form.appendChild(catIn);
     form.appendChild(el('<label>Unit</label>')); form.appendChild(unitSel); form.appendChild(unitCustom);
+    // v2.2.0 (I2): kharid/istemaal unit pair — khaali = Unit jaisa hi.
+    const purchUnitIn = el('<input id="rf-purchase-unit" class="input" type="text" maxlength="30" value="' + esc(prod.purchaseUnit || '') + '" placeholder="Purchase unit — khaali = Unit jaisa hi (jaise Carton)">');
+    const usageUnitIn = el('<input id="rf-usage-unit" class="input" type="text" maxlength="30" value="' + esc(prod.usageUnit || '') + '" placeholder="Usage unit — khaali = Unit jaisa hi (jaise Bottle)">');
+    const factorIn = el('<input id="rf-factor" class="input" type="number" min="0" step="any" value="' + (prod.conversionFactor != null ? esc(prod.conversionFactor) : '') + '" placeholder="Conversion factor — khaali = 1 (jaise Carton mein 24 Bottle)">');
+    form.appendChild(el('<label>Purchase Unit (I2)</label>')); form.appendChild(purchUnitIn);
+    form.appendChild(el('<label>Usage Unit (I2)</label>')); form.appendChild(usageUnitIn);
+    form.appendChild(el('<label>Conversion Factor (I2)</label>')); form.appendChild(factorIn);
     form.appendChild(el('<label>Godown Stock (Quantity)</label>')); form.appendChild(qtyIn);
     if (isOwner()) { form.appendChild(el('<label>Purchase Price (Rs)</label>')); form.appendChild(purchIn); }
     form.appendChild(el('<label>Sale Price (Rs)</label>')); form.appendChild(priceIn);
+    // v2.2.0 (I3): Low Stock Limit — raw form mein pehle nahi tha.
+    const lowIn = el('<input id="rf-low" class="input" type="number" min="0" step="1" value="' + (prod.lowThreshold != null ? esc(prod.lowThreshold) : '') + '" placeholder="Low stock limit (blank = default)">');
+    form.appendChild(el('<label>Low Stock Limit</label>')); form.appendChild(lowIn);
     form.appendChild(el('<label>Details</label>')); form.appendChild(detailsIn);
     // v2.1.0 — Owner ke liye maujooda item edit karte waqt Cost
     // Price ke ilawa SAB fields read-only/disabled hain.
     if (isOwner() && !isNew) {
-      [nameIn, catIn, unitSel, qtyIn, priceIn, detailsIn].forEach((inp) => { inp.disabled = true; });
+      [nameIn, catIn, unitSel, qtyIn, priceIn, detailsIn, lowIn, purchUnitIn, usageUnitIn, factorIn].forEach((inp) => { inp.disabled = true; });
     }
     const row = el('<div class="form-actions"></div>');
     row.appendChild(el('<button type="submit" class="btn btn-primary">Save</button>'));
@@ -175,10 +192,17 @@ function renderRaw(container) {
       // karta hai). Godown stock set karna Owner ke liye disabled
       // hai (qty field read-only), is liye wahan koi movement nahi
       // banti.
+      // v2.2.0 (I2): factor khaali = null (1); 0 ya negative mana hai.
+      const factorVal = factorIn.value === '' ? null : Number(factorIn.value);
+      if (factorVal != null && (!isFinite(factorVal) || factorVal <= 0)) { notify('Issue — Conversion factor 0 se zyada hona chahiye (ya khaali)', 'error'); return; }
       const rec = {
         name, type: 'raw', category: catIn.value.trim(), unit,
         price: priceIn.value === '' ? null : Number(priceIn.value),
         details: detailsIn.value.trim() || null,
+        lowThreshold: lowIn.value === '' ? null : Number(lowIn.value),
+        purchaseUnit: purchUnitIn.value.trim() || null,
+        usageUnit: usageUnitIn.value.trim() || null,
+        conversionFactor: factorVal,
       };
       if (isNew) {
         if (DB.checkUniqueness) {
@@ -210,7 +234,7 @@ function renderRaw(container) {
         notify('Ho Gaya ✓ — Cost price update ho gaya: ' + (prod.name || ''), 'success');
         renderRaw(container);
       } else {
-        const patch = { name, type: 'raw', category: catIn.value.trim(), unit, price: rec.price };
+        const patch = { name, type: 'raw', category: catIn.value.trim(), unit, price: rec.price, lowThreshold: rec.lowThreshold, purchaseUnit: rec.purchaseUnit, usageUnit: rec.usageUnit, conversionFactor: rec.conversionFactor };
         const res = DB.updateItem ? DB.updateItem(prod.id, patch, window.App.user) : { ok: true };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Raw item update nahi ho saka'), 'error'); return; }
         prod.details = rec.details;
