@@ -816,10 +816,14 @@ try {
     const newTables = ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments', 'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales', 'batches', 'wastage', 'expenses', 'recipes', 'dealComponents'];
     const tablesEmpty = newTables.every((t) => Array.isArray(DB.state[t]) && DB.state[t].length === 0);
     const cats = (DB.state.expenseCategories || []).map((c) => c.name);
-    log('D-MIG2 fresh seed: 140 items, 3 logins, all 15 new tables empty, expenseCategories = 8 web defaults, flags true, settings defaults present',
+    const tableNames = (DB.state.tables || []).map((t) => t.name);
+    log('D-MIG2 fresh seed: 140 items, 3 logins, all 15 new tables empty, expenseCategories = 8 web defaults, flags true, settings defaults present, tables = 9 defaults (v2.3.0), confirmationBill true + phone2 empty',
       DB.state.products.length === 140 && DB.state.appUsers.length === 3 && tablesEmpty &&
       JSON.stringify(cats) === JSON.stringify(['Kiraya', 'Bijli', 'Gas', 'Tankhwah', 'Kharidari', 'Marammat', 'Transport', 'Mutafarriq']) &&
       DB.state.settings.v210Migrated === true && DB.state.settings.v220Migrated === true &&
+      DB.state.settings.v230Migrated === true &&
+      DB.state.settings.confirmationBill === true && DB.state.settings.phone2 === '' &&
+      JSON.stringify(tableNames) === JSON.stringify(['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5', 'Table 6', 'Table 7', 'Table 8', 'Table 9']) &&
       DB.state.settings.managerCanSeeCost === false &&
       DB.state.settings.posBillCopies === 1 && DB.state.settings.kotEnabled === true &&
       DB.state.settings.posServiceCharge && DB.state.settings.posServiceCharge.type === 'flat' &&
@@ -1857,6 +1861,307 @@ try {
       DB.state.settings.splitKot === false && cats.length === 8,
       'importOk=' + r.ok + ' cats=' + cats.length);
   }
+
+  // ---- V230-MIG1: a real v2.2.0 file (no tables, no v230 keys/fields) migrates ----
+  {
+    const dir = freshDir();
+    const DB0 = loadDB(dir); DB0.load();
+    const v22 = goodState();
+    delete v22.tables;
+    ['v230Migrated', 'confirmationBill', 'phone2'].forEach((k) => delete v22.settings[k]);
+    v22.settings.confirmationBill = false; // existing setting: untouched
+    v22.settings.phone2 = '0333-1112222'; // existing setting: untouched
+    v22.products.forEach((p) => delete p.foodCost);
+    v22.products.find((p) => p.id === 64).foodCost = 123; // existing value: untouched
+    v22.sales = [{ id: 1, saleNo: 1, orderType: 'takeaway', tableNo: null, branchId: null, paymentMethod: 'Cash', customerId: null, subtotal: 600, discount: 0, deliveryCharges: 0, serviceCharge: 0, total: 600, amountPaid: 600, clientRef: null, shiftId: null, orderNo: 1, cashierId: null, cashierName: '', voidedAt: null, voidedBy: null, note: '', recordedBy: '', occurredAt: '2026-11-27T10:00:00' }];
+    v22.heldOrders = [{ id: 1, orderType: 'takeaway', tableNo: null, branchId: null, linesJson: '[]', note: '', recordedBy: '', createdAt: '2026-11-27T10:00:00' }];
+    writeState(dir, v22);
+    const DB = loadDB(dir); DB.load();
+    const p64 = DB.state.products.find((p) => p.id === 64);
+    const p63 = DB.state.products.find((p) => p.id === 63);
+    const tableNames = (DB.state.tables || []).map((t) => t.name);
+    DB.load(); // second load: migration must NOT re-run
+    log('V230-MIG1 v2.2.0 file migrates: tables seeded 9 defaults (ids 1-9), v230 flag true, foodCost null (123 kept), waiter/rider null on old sale/held, existing confirmationBill false + phone2 kept, no re-run',
+      DB.state.settings.v230Migrated === true &&
+      JSON.stringify(tableNames) === JSON.stringify(['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5', 'Table 6', 'Table 7', 'Table 8', 'Table 9']) &&
+      JSON.stringify((DB.state.tables || []).map((t) => t.id)) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9]) &&
+      DB.state.settings.confirmationBill === false && DB.state.settings.phone2 === '0333-1112222' &&
+      p64.foodCost === 123 && p63.foodCost === null &&
+      DB.state.sales[0].waiterName === null && DB.state.sales[0].riderName === null &&
+      DB.state.heldOrders[0].waiterName === null && DB.state.heldOrders[0].riderName === null &&
+      DB.state.tables.length === 9,
+      'tables=' + tableNames.join(',') + ' confBill=' + DB.state.settings.confirmationBill + ' p64fc=' + p64.foodCost);
+  }
+
+  // ---- V230-TAB1: tables CRUD — defaults, add (auto name), rename, max 15, delete, reseed on empty ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const first = DB.listTables();
+    first.forEach((t) => DB.deleteTable(t.id)); // empty the list on purpose
+    const reseeded = DB.listTables();
+    const auto = DB.addTable();
+    const vip = DB.addTable('VIP Corner');
+    const dup = DB.addTable('vip corner');
+    const ren = DB.renameTable(vip.table.id, 'VIP');
+    const renBad = DB.renameTable(vip.table.id, '  ');
+    const renMissing = DB.renameTable(999, 'X');
+    DB.addTable(); DB.addTable(); DB.addTable(); DB.addTable(); // 15 total now
+    const count15 = DB.listTables().length;
+    const over = DB.addTable();
+    const del = DB.deleteTable(15);
+    log('V230-TAB1 tables: fresh 9 defaults (Table 1-9, ids 1-9); empty list reseeds 9; auto-add = Table 10; VIP add + rename keeps id; duplicate/blank/missing rename rejected; 16th table refused at max 15; delete works',
+      first.length === 9 && first[0].name === 'Table 1' && first[8].id === 9 &&
+      reseeded.length === 9 && JSON.stringify(reseeded.map((t) => t.id)) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9]) &&
+      auto.ok === true && auto.table.id === 10 && auto.table.name === 'Table 10' &&
+      vip.ok === true && vip.table.id === 11 && dup.ok === false &&
+      ren.ok === true && ren.table.id === 11 && ren.table.name === 'VIP' &&
+      renBad.ok === false && renMissing.ok === false &&
+      count15 === 15 && over.ok === false && del.ok === true && DB.listTables().length === 14,
+      'auto=' + JSON.stringify(auto.table) + ' vip=' + JSON.stringify(vip.table) + ' count=' + DB.listTables().length);
+  }
+
+  // ---- V230-TAB2: delete refused while a held dine-in order sits on the table; past sales keep tableNo ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    DB.renameTable(3, 'Family');
+    const h = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 1 }] });
+    const refused = DB.deleteTable(3);
+    const busy = DB.heldOrderForTable(3);
+    DB.deleteHoldOrder(h.heldOrder.id);
+    const freed = DB.deleteTable(3);
+    stockUp(DB, 64, 10); openShift(DB);
+    const sale = DB.createSale({ lines: [{ productId: 64, qty: 1 }], orderType: 'dine_in', tableNo: 5, clientRef: 'tab2-sale' });
+    const del5 = DB.deleteTable(5);
+    const kept = DB.state.sales.find((s) => s.id === sale.sale.id);
+    log('V230-TAB2 busy table delete refused (Roman Urdu), free after hold deleted; renamed table keeps id 3 for holds; dine-in sale on table 5 keeps tableNo 5 after the table is deleted',
+      h.ok === true && refused.ok === false && /hold hai/.test(refused.message || '') &&
+      busy && busy.id === h.heldOrder.id && freed.ok === true &&
+      sale.ok === true && del5.ok === true && kept && kept.tableNo === 5 &&
+      DB.heldOrderForTable(3) === null && DB.heldOrderForTable(null) === null,
+      'refused=' + refused.message + ' saleTableNo=' + (kept && kept.tableNo));
+  }
+
+  // ---- V230-FC1: foodCost via updateItem + read gating (Owner / Manager toggle / Counter Manager) ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const owner = ownerUser(DB), mgr = mgrUser(DB), counter = counterUser(DB);
+    const bad = DB.updateItem(64, { foodCost: -5 }, owner);
+    const res = DB.updateItem(64, { foodCost: 350, purchasePrice: 9999 }, owner);
+    const p = DB.state.products.find((x) => x.id === 64);
+    const foodCostSet = p.foodCost;
+    const purchaseKept = p.purchasePrice;
+    const ownerSees = DB.foodCostFor(p, owner);
+    const mgrOff = DB.foodCostFor(p, mgr);
+    DB.state.settings.managerCanSeeCost = true;
+    const mgrOn = DB.foodCostFor(p, mgr);
+    const counterSees = DB.foodCostFor(p, counter);
+    const noUser = DB.foodCostFor(p, null);
+    const cleared = DB.updateItem(64, { foodCost: null }, owner);
+    log('V230-FC1 foodCost 350 set (negative rejected, purchasePrice still dropped via updateItem): Owner sees 350, Manager null with toggle OFF / 350 with toggle ON, Counter Manager null, no user null; null clears it',
+      bad.ok === false && res.ok === true && foodCostSet === 350 && purchaseKept !== 9999 &&
+      ownerSees === 350 && mgrOff === null && mgrOn === 350 && counterSees === null && noUser === null &&
+      cleared.ok === true && DB.state.products.find((x) => x.id === 64).foodCost === null,
+      'owner=' + ownerSees + ' mgrOff=' + mgrOff + ' mgrOn=' + mgrOn + ' counter=' + counterSees);
+  }
+
+  // ---- V230-FC2: foodCost has NO effect on profit (profit stays purchasePrice-based) ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 55, 5); openShift(DB);
+    const t = todayStr();
+    const before = DB.getOwnerDashboard({ from: t, to: t });
+    DB.updateItem(55, { foodCost: 1000 }, ownerUser(DB));
+    const sale = DB.createSale({ lines: [{ productId: 55, qty: 1 }], clientRef: 'fc2-sale' });
+    const d1 = DB.getOwnerDashboard({ from: t, to: t });
+    const profit1 = d1.bills[0].lines[0].lineProfit;
+    DB.updateItem(55, { foodCost: 5000 }, ownerUser(DB));
+    const d2 = DB.getOwnerDashboard({ from: t, to: t });
+    const profit2 = d2.bills[0].lines[0].lineProfit;
+    log('V230-FC2 foodCost 1000 then 5000 on Cake (price 9000 / purchasePrice 7000): sale total 9000, lineProfit stays 2000 both times — profit is purchasePrice-based, foodCost ignored',
+      sale.ok === true && sale.sale.total === 9000 && profit1 === 2000 && profit2 === 2000 &&
+      (before.bills || []).length === 0,
+      'profit1=' + profit1 + ' profit2=' + profit2 + ' total=' + sale.sale.total);
+  }
+
+  // ---- V230-WR1: waiter/rider stamped on sale + bill + hold/resume; trim + 80-char cap ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10); openShift(DB);
+    const long = 'R'.repeat(90);
+    const s1 = DB.createSale({ lines: [{ productId: 64, qty: 1 }], waiterName: '  Ali  ', riderName: long, clientRef: 'wr1-sale' });
+    const bill = DB.getSaleBill(s1.sale.id);
+    const s0 = DB.createSale({ lines: [{ productId: 64, qty: 1 }], clientRef: 'wr1-sale-old' });
+    const h = DB.holdOrder({ orderType: 'takeaway', lines: [{ itemId: 64, qty: 1 }], waiterName: 'Sara', recordedBy: 'Test' });
+    const cart = DB.resumeHoldOrder(h.heldOrder.id);
+    log('V230-WR1 waiter "Ali" trimmed + rider 90 chars capped at 80 on sale and bill; old sale has nulls; hold/resume carries waiter Sara + rider null',
+      s1.ok === true && s1.sale.waiterName === 'Ali' && s1.sale.riderName.length === 80 &&
+      bill && bill.sale.waiterName === 'Ali' && bill.sale.riderName.length === 80 &&
+      s0.ok === true && s0.sale.waiterName === null && s0.sale.riderName === null &&
+      h.ok === true && cart.ok === true && cart.cart.waiterName === 'Sara' && cart.cart.riderName === null,
+      'waiter=' + s1.sale.waiterName + ' riderLen=' + s1.sale.riderName.length + ' cartWaiter=' + cart.cart.waiterName);
+  }
+
+  // ---- V230-PE1: runtime price override on sale — stamped price, negative rejected, unpriced + zero work ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    stockUp(DB, 64, 10); openShift(DB);
+    const over = DB.createSale({ lines: [{ productId: 64, qty: 2, unitPrice: 550 }], clientRef: 'pe1-over' });
+    const bill = DB.getSaleBill(over.sale.id);
+    const neg = DB.createSale({ lines: [{ productId: 64, qty: 1, unitPrice: -10 }], clientRef: 'pe1-neg' });
+    const salesAfterNeg = DB.state.sales.length;
+    const stockAfterNeg = DB.stockOf(DB.state.products.find((p) => p.id === 64), DB.WAREHOUSE_ID);
+    const unpriced = DB.state.products.find((p) => p.type === 'finished' && p.price == null);
+    stockUp(DB, unpriced.id, 5);
+    const unpricedSale = DB.createSale({ lines: [{ productId: unpriced.id, qty: 1, unitPrice: 100 }], clientRef: 'pe1-unpriced' });
+    const zero = DB.createSale({ lines: [{ productId: 64, qty: 1, unitPrice: 0 }], clientRef: 'pe1-zero' });
+    const stockLeft = DB.stockOf(DB.state.products.find((p) => p.id === 64), DB.WAREHOUSE_ID);
+    log('V230-PE1 override 550 (vs 600): total 1100, bill line 550, stock cut 2; negative rejected with no sale + no stock cut; unpriced item sells at override 100; zero price accepted',
+      over.ok === true && over.sale.total === 1100 && over.sale.subtotal === 1100 &&
+      bill && bill.lines[0].unitPrice === 550 && bill.lines[0].quantity === 2 &&
+      neg.ok === false && salesAfterNeg === 1 && stockAfterNeg === 8 && stockLeft === 7 &&
+      unpricedSale.ok === true && unpricedSale.sale.total === 100 &&
+      zero.ok === true && zero.sale.total === 0,
+      'overTotal=' + over.sale.total + ' billUnit=' + (bill && bill.lines[0].unitPrice) + ' stockLeft=' + stockLeft);
+  }
+
+  // ---- V230-PE2: edited price survives Hold/Resume; unedited line follows the current price ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const p63 = DB.state.products.find((x) => x.id === 63);
+    const price63 = p63.price;
+    const h = DB.holdOrder({ lines: [{ itemId: 64, qty: 2, unitPrice: 550 }, { itemId: 63, qty: 1 }], recordedBy: 'Test' });
+    const stored = JSON.parse(DB.state.heldOrders[0].linesJson);
+    const r1 = DB.resumeHoldOrder(h.heldOrder.id);
+    DB.updateItem(63, { price: price63 + 50 }, ownerUser(DB));
+    DB.updateItem(64, { price: 700 }, ownerUser(DB));
+    const r2 = DB.resumeHoldOrder(h.heldOrder.id);
+    log('V230-PE2 hold stores unitPrice ONLY on the edited line (550); resume gives edited 550 + current 63 price; after price change resume still 550 for 64 but follows the new price for 63',
+      h.ok === true && stored.length === 2 && stored[0].unitPrice === 550 && !('unitPrice' in stored[1]) &&
+      r1.cart.lines.find((l) => l.itemId === 64).unitPrice === 550 &&
+      r1.cart.lines.find((l) => l.itemId === 63).unitPrice === price63 &&
+      r2.cart.lines.find((l) => l.itemId === 64).unitPrice === 550 &&
+      r2.cart.lines.find((l) => l.itemId === 63).unitPrice === price63 + 50,
+      'stored=' + JSON.stringify(stored) + ' r2-63=' + r2.cart.lines.find((l) => l.itemId === 63).unitPrice);
+  }
+
+  // ---- V230-SET1: confirmationBill default ON + phone2 default '' (existing values untouched) ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const freshOk = DB.state.settings.confirmationBill === true && DB.state.settings.phone2 === '';
+    const dir2 = freshDir();
+    const v22 = goodState();
+    delete v22.tables;
+    v22.settings.confirmationBill = false; v22.settings.phone2 = '0333-9998888';
+    delete v22.settings.v230Migrated;
+    writeState(dir2, v22);
+    const DB2 = loadDB(dir2); DB2.load();
+    const dir3 = freshDir();
+    const v22b = goodState();
+    delete v22b.tables;
+    delete v22b.settings.confirmationBill; delete v22b.settings.phone2; delete v22b.settings.v230Migrated;
+    writeState(dir3, v22b);
+    const DB3 = loadDB(dir3); DB3.load();
+    log('V230-SET1 fresh seed: confirmationBill true + phone2 empty; existing false/0333 kept on load; missing keys fill to true/empty',
+      freshOk === true &&
+      DB2.state.settings.confirmationBill === false && DB2.state.settings.phone2 === '0333-9998888' &&
+      DB3.state.settings.confirmationBill === true && DB3.state.settings.phone2 === '',
+      'fresh=' + freshOk + ' kept=' + DB2.state.settings.confirmationBill + '/' + DB2.state.settings.phone2);
+  }
+
+  // ---- V230-X2a: merged dine-in orders on one table (same item+price adds up, different price = separate line) ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const h1 = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 2 }], waiterName: 'Ali' });
+    const h2 = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 1 }, { itemId: 63, qty: 1 }], riderName: 'Bilal' });
+    const h3 = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 1, unitPrice: 550 }] });
+    const merged = JSON.parse(DB.state.heldOrders[0].linesJson);
+    const forTable = DB.heldOrderForTable(3);
+    const t1 = DB.holdOrder({ orderType: 'takeaway', lines: [{ itemId: 64, qty: 1 }] });
+    const t2 = DB.holdOrder({ orderType: 'takeaway', lines: [{ itemId: 64, qty: 1 }] });
+    const line64 = merged.find((l) => l.itemId === 64 && l.unitPrice == null);
+    const line64edited = merged.find((l) => l.itemId === 64 && l.unitPrice === 550);
+    log('V230-X2a dine-in table 3: 2nd hold merges (merged:true, same id, 64 qty 2+1=3, waiter Ali kept, rider Bilal set); edited-price 64 is a separate line; takeaway holds never merge; heldOrderForTable finds it',
+      h1.ok === true && h1.merged === false && h2.ok === true && h2.merged === true && h2.heldOrder.id === h1.heldOrder.id &&
+      h3.ok === true && h3.merged === true && DB.state.heldOrders.filter((x) => x.orderType === 'dine_in').length === 1 &&
+      line64 && line64.quantity === 3 && merged.find((l) => l.itemId === 63).quantity === 1 &&
+      line64edited && line64edited.quantity === 1 &&
+      DB.state.heldOrders[0].waiterName === 'Ali' && DB.state.heldOrders[0].riderName === 'Bilal' &&
+      forTable && forTable.id === h1.heldOrder.id && DB.heldOrderForTable(4) === null &&
+      t1.ok === true && t2.ok === true && t1.heldOrder.id !== t2.heldOrder.id && t1.merged === false && t2.merged === false,
+      'merged=' + JSON.stringify(merged) + ' heldCount=' + DB.state.heldOrders.length);
+  }
+
+  // ---- V230-X2b: KOT sequence continues across a merge (same tableNo, no reset) ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const k1 = DB.nextKotNo(3, 1, '64:2');
+    const h1 = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 2 }] });
+    const h2 = DB.holdOrder({ orderType: 'dine_in', tableNo: 3, lines: [{ itemId: 64, qty: 1 }] });
+    const k2 = DB.nextKotNo(3, 1, '64:3');
+    const kSame = DB.nextKotNo(3, 1, '64:3');
+    log('V230-X2b KOT: first cart 64:2 -> #1; after merge (64:3) -> #2, repeat -> #2 again; merged order keeps tableNo 3 so the sequence is never reset',
+      k1.ok === true && k1.kotNo === 1 && h2.merged === true &&
+      h2.heldOrder.tableNo === 3 && k2.ok === true && k2.kotNo === 2 && kSame.kotNo === 2,
+      'k1=' + k1.kotNo + ' k2=' + k2.kotNo + ' kSame=' + kSame.kotNo);
+  }
+
+  // ---- V230-X1a: XLSX rows import — same validation/dedupe as CSV, incl. foodCost ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const r1 = DB.importProductsXLSX([{ name: 'XLSX Cake', category: 'Bakery', type: 'finished', unit: 'Pcs', price: 500, purchasePrice: 300, foodCost: 120, sku: 'XLSX-1' }]);
+    const added = DB.state.products.find((p) => p.name === 'XLSX Cake');
+    const addedFoodCost = added.foodCost, addedPurchase = added.purchasePrice, addedStock = added.stock;
+    const r2 = DB.importProductsXLSX([{ name: 'XLSX Cake', price: '', foodCost: '' }]);
+    const keptPrice = added.price, keptFoodCost = added.foodCost;
+    const r3 = DB.importProductsXLSX([{ name: 'XLSX Cake', foodCost: 150 }]);
+    const r4 = DB.importProductsXLSX([{ name: 'Other Cake', sku: 'XLSX-1' }]);
+    const r5 = DB.importProductsXLSX([{ id: 64, price: 700 }]);
+    const rBad = DB.importProductsXLSX('nope');
+    const rCsv = DB.importProductsCSV([{ name: 'CSV Cake', price: 400, foodCost: 80 }]);
+    const csvCake = DB.state.products.find((p) => p.name === 'CSV Cake');
+    const rCsvText = DB.importProductsCSV('Name,Price,Food Cost\nText Cake,300,90\n');
+    const textCake = DB.state.products.find((p) => p.name === 'Text Cake');
+    log('V230-X1a XLSX: new item added (500/300/foodCost 120, stock 0); empty price+foodCost update leaves both; foodCost 150 updates; SKU clash skipped with reason; id update sets 700; non-array rejected; CSV path shares the engine (CSV Cake foodCost 80, Text Cake 90 via Food Cost header)',
+      r1.ok === true && r1.added === 1 && addedFoodCost === 120 && addedPurchase === 300 && addedStock === 0 &&
+      r2.ok === true && r2.updated === 1 && keptPrice === 500 && keptFoodCost === 120 &&
+      r3.ok === true && added.foodCost === 150 &&
+      r4.ok === true && r4.added === 0 && r4.skipped.length === 1 && /SKU/.test(r4.skipped[0].reason || '') &&
+      r5.ok === true && r5.updated === 1 && DB.state.products.find((p) => p.id === 64).price === 700 &&
+      rBad.ok === false && rCsv.ok === true && rCsv.added === 1 && csvCake.foodCost === 80 &&
+      rCsvText.ok === true && rCsvText.added === 1 && textCake && textCake.foodCost === 90 && textCake.price === 300,
+      'added=' + r1.added + ' r4skip=' + JSON.stringify(r4.skipped) + ' textCakeFC=' + (textCake && textCake.foodCost));
+  }
+
+  // ---- V230-BKP: importBackup of a v2.2.0-format state fills the new table/keys ----
+  {
+    const dir = freshDir();
+    const DB = loadDB(dir); DB.load();
+    const v22 = goodState();
+    delete v22.tables;
+    ['v230Migrated', 'confirmationBill', 'phone2'].forEach((k) => delete v22.settings[k]);
+    v22.products.forEach((p) => delete p.foodCost);
+    v22.sales = [{ id: 1, saleNo: 1, orderType: 'takeaway', tableNo: null, branchId: null, paymentMethod: 'Cash', customerId: null, subtotal: 600, discount: 0, deliveryCharges: 0, serviceCharge: 0, total: 600, amountPaid: 600, clientRef: null, shiftId: null, orderNo: 1, cashierId: null, cashierName: '', voidedAt: null, voidedBy: null, note: '', recordedBy: '', occurredAt: '2026-11-27T10:00:00' }];
+    const r = DB.importBackup(v22);
+    const tables = DB.listTables();
+    const p64 = DB.state.products.find((p) => p.id === 64);
+    log('V230-BKP importBackup of v2.2.0 state: ok, tables table exists (listTables seeds 9), foodCost null, confirmationBill true, phone2 empty, v230 flag set, old sale waiter/rider null',
+      r.ok === true && Array.isArray(DB.state.tables) && tables.length === 9 && tables[0].name === 'Table 1' &&
+      p64.foodCost === null && DB.state.settings.confirmationBill === true && DB.state.settings.phone2 === '' &&
+      DB.state.settings.v230Migrated === true && DB.state.sales[0].waiterName === null && DB.state.sales[0].riderName === null,
+      'importOk=' + r.ok + ' tables=' + tables.length + ' confBill=' + DB.state.settings.confirmationBill);
+  }
+
 
 } catch (e) {
   log('HARNESS ERROR: ' + (e && e.stack ? e.stack : e.message), false);

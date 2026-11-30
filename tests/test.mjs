@@ -1,4 +1,4 @@
-// Sahara Bakers Desktop v2.2.0 — headless Electron tests.
+// Sahara Bakers Desktop v2.3.0 — headless Electron tests.
 // Xvfb + real Electron 38 + CDP. REAL mouse clicks via
 // Input.dispatchMouseEvent only (never el.click()). Fresh HOME per launch.
 // Launch 1 (fresh HOME): splash -> login-selection cards, wrong PIN +
@@ -11,6 +11,13 @@
 // impossible), Billing re-print, Manager 123 login (daily-ops
 // dashboard, no Reports/Logins/Settings), Settings version 2.2.0,
 // close -> backupOnClose writes a good backup (140 products, 3 logins).
+// Launch 7 (fresh HOME, v2.3.0 smoke): Counter Manager 1234 -> food-cost
+// hidden (gated), Manage Tables dialog (rename Table 3 -> VIP 3, add to
+// 15, Add disables at 15), picker shows 15 tables incl. VIP 3, waiter
+// picker on Dine-in, runtime price edit 600 -> 550 stamped on the bill,
+// confirmation overlay (flag ON) -> Confirm completes the sale,
+// bill view WhatsApp + PDF buttons, phone2 none/both/one on the bill,
+// rider picker on Online Delivery, Owner detail shows Food Cost row.
 // Launch 6 (fresh HOME, v2.2.0 smoke): Counter Manager 1234 -> Counter
 // Sale cards show NO stock quantity, dine-in Table 3 sale -> live KOT No
 // preview #1 + bill/KOT print KOT No: #1 (idempotent re-derivation),
@@ -46,12 +53,13 @@ const HOME3 = path.join(RUN_DIR, 'home3');
 const HOME4 = path.join(RUN_DIR, 'home4');
 const HOME5 = path.join(RUN_DIR, 'home5');
 const HOME6 = path.join(RUN_DIR, 'home6');
+const HOME7 = path.join(RUN_DIR, 'home7');
 const DISPLAY = ':99';
 const CDP_PORT = 9227;
 const EVIDENCE = path.join(APP_DIR, '..', 'sahara-bakers-desktop-test-evidence');
 
 fs.rmSync(RUN_DIR, { recursive: true, force: true });
-for (const h of [HOME1, HOME2, HOME3, HOME4, HOME5, HOME6]) fs.mkdirSync(h, { recursive: true });
+for (const h of [HOME1, HOME2, HOME3, HOME4, HOME5, HOME6, HOME7]) fs.mkdirSync(h, { recursive: true });
 fs.mkdirSync(EVIDENCE, { recursive: true });
 
 const results = [];
@@ -475,14 +483,14 @@ try {
     JSON.stringify(mgr));
   await screenshot('07-dashboard-manager.png');
 
-  // E14: Owner again -> Settings shows version 2.2.0.
+  // E14: Owner again -> Settings shows version 2.3.0.
   await clickEl(`document.getElementById('logout-btn')`, 'logout again');
   await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 8000, 'login cards third time');
   await loginAs('rahmanullah', '1234');
   await waitFor(`document.getElementById('logout-btn')`, 15000, 'owner logged in again');
   await navTo('Settings');
   const ver = await ev(`document.getElementById('screen').innerText`);
-  log('E14 Settings shows Version 2.2.0', /Version:\s*2\.2\.0/.test(ver), ver.slice(0, 120).replace(/\n/g, ' | '));
+  log('E14 Settings shows Version 2.3.0', /Version:\s*2\.3\.0/.test(ver), ver.slice(0, 120).replace(/\n/g, ' | '));
   await screenshot('08-settings-v2.png');
 
   // E16: SmartPOS theme + bilingual spot-checks (Manager Dashboard —
@@ -577,6 +585,11 @@ try {
   const cart1 = await ev(`(document.getElementById('pos-t-total') || {}).textContent`);
   log('L4d cart: 2 x Fajita S -> TOTAL Rs 1,200', cart1 === 'Rs 1,200', 'total=' + cart1);
   await clickEl(`document.getElementById('pos-complete')`, 'Complete Sale Cash');
+  // v2.3.0 P3-1: confirmationBill ON (default) -> pehle confirmation
+  // overlay, Confirm par sale mukammal hoti hai (Worker F test fix —
+  // app behaviour freeze ke mutabiq hai, test flow update hua hai).
+  await waitFor(`document.getElementById('pos-confirm-overlay')`, 8000, 'confirmation overlay cash sale');
+  await clickEl(`document.getElementById('pos-confirm-ok')`, 'Confirm cash sale');
   await waitFor(`document.getElementById('bill-preview-overlay').style.display === 'flex'`, 10000, 'SL-0001 bill preview');
   const bill1 = await ev(`document.getElementById('bill-preview-body').innerText`);
   log('L4e Cash sale completes -> bill preview SL-0001, Rs 1,200, Fajita S x2',
@@ -601,6 +614,8 @@ try {
   await typeInto(`document.getElementById('pos-discount')`, 'discount 200', '200');
   await waitFor(`(document.getElementById('pos-t-total') || {}).textContent === 'Rs 1,000'`, 8000, 'khata total 1000');
   await clickEl(`document.getElementById('pos-complete')`, 'Complete Sale Khata');
+  await waitFor(`document.getElementById('pos-confirm-overlay')`, 8000, 'confirmation overlay khata sale');
+  await clickEl(`document.getElementById('pos-confirm-ok')`, 'Confirm khata sale');
   await waitFor(`document.getElementById('bill-preview-overlay').style.display === 'flex'`, 10000, 'SL-0002 bill preview');
   const bill2 = await ev(`document.getElementById('bill-preview-body').innerText`);
   const khataBal = await ev(`(() => { const c = (DB.state.khataCustomers || []).find(x => x.name === 'Ahmed'); return c ? DB.khataBalance(c.id) : null; })()`);
@@ -960,6 +975,8 @@ try {
   const kotPreview6 = await ev(`document.body.innerText.includes('KOT No: #1')`);
   log('L6b dine-in Table 3 cart shows live KOT No preview #1 (P2-6)', kotPreview6 === true, 'preview=' + kotPreview6);
   await clickEl(`document.getElementById('pos-complete')`, 'Complete dine-in sale');
+  await waitFor(`document.getElementById('pos-confirm-overlay')`, 8000, 'confirmation overlay dine-in sale');
+  await clickEl(`document.getElementById('pos-confirm-ok')`, 'Confirm dine-in sale');
   await waitFor(`document.getElementById('bill-preview-overlay').style.display === 'flex'`, 10000, 'dine-in bill preview');
   const bill6 = await ev(`document.getElementById('bill-preview-body').innerText`);
   log('L6c dine-in sale completes -> bill SL-0001 prints KOT No: #1', /SL-0001/.test(bill6) && /KOT No: #1/.test(bill6), bill6.slice(0, 200).replace(/\n/g, ' | '));
@@ -1000,7 +1017,118 @@ try {
   if (!exited6) { try { app.kill('SIGKILL'); } catch (e) {} }
   log('L6k launch 6 closes cleanly', exited6 === true, 'exited=' + exited6);
 
-  log('zero console errors / exceptions across all 6 launches', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' ; '));
+  // ================= LAUNCH 7: v2.3.0 headline flows =================
+  launchElectron(HOME7);
+  if (!(await connectCDP())) throw new Error('CDP connect failed (launch 7)');
+  await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 30000, 'login cards launch 7');
+  const setup7 = await ev(`(() => { const f = DB.state.products.find(p => p.id === 64); DB.setStock(f, DB.WAREHOUSE_ID, 10); const owner = DB.state.appUsers.find(u => u.role === 'Owner'); const counter = DB.state.appUsers.find(u => u.username === 'counter'); const fcRes = DB.updateItem(64, { foodCost: 120 }, owner); DB.addStaff({ name: 'Ahmed', role: 'Waiter' }); DB.addStaff({ name: 'Bilal', role: 'Rider' }); DB.save(); const p = DB.state.products.find(x => x.id === 64); return { stock: DB.stockOf(f, DB.WAREHOUSE_ID), fcOk: fcRes.ok, fcOwner: DB.foodCostFor(p, owner), fcCounter: DB.foodCostFor(p, counter), staff: DB.state.staff.map(s => s.name + ':' + s.role), tables: DB.listTables().length, confirmOn: DB.state.settings.confirmationBill, tm: typeof window.TablesManager, mio: typeof window.MenuIO }; })()`);
+  log('L7-0 test setup: Fajita S stock 10, foodCost 120 set (Owner sees 120, Counter Manager sees null), staff Ahmed/Waiter + Bilal/Rider, 9 tables, confirmationBill ON, window.TablesManager + window.MenuIO resolve at load',
+    setup7.stock === 10 && setup7.fcOk === true && setup7.fcOwner === 120 && setup7.fcCounter === null && setup7.staff.includes('Ahmed:Waiter') && setup7.staff.includes('Bilal:Rider') && setup7.tables === 9 && setup7.confirmOn === true && setup7.tm === 'object' && setup7.mio === 'object', JSON.stringify(setup7));
+  await loginAs('counter', '1234');
+  await waitFor(`document.getElementById('logout-btn')`, 15000, 'counter logged in launch 7');
+  await waitFor(`document.querySelector('.pos-wrap')`, 10000, 'dark sale screen launch 7');
+  const fc7 = await ev(`(() => { const p = DB.state.products.find(x => x.id === 64); const counter = DB.state.appUsers.find(u => u.username === 'counter'); return { gated: DB.foodCostFor(p, counter) === null, onScreen: document.body.innerText.includes('Food Cost') }; })()`);
+  log('L7a food-cost field hidden for Counter Manager (P3-8 gating: DB.foodCostFor -> null, no "Food Cost" text on the POS screen)', fc7.gated === true && fc7.onScreen === false, JSON.stringify(fc7));
+  await ev(`window.print = function () { window.__printCalled = true; }; window.__printCalled = false; true`);
+  await clickEl(`document.getElementById('pos-shift-start')`, 'Start Shift launch 7');
+  await waitFor(`document.querySelector('#sh-cashier-name')`, 8000, 'shifts screen launch 7');
+  await typeInto(`document.getElementById('sh-cashier-name')`, 'cashier name', 'Ali');
+  await ev(`(() => { const i = document.getElementById('sh-opening'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeInto(`document.getElementById('sh-opening')`, 'opening balance', '1000');
+  await clickEl(`document.querySelector('.shift-pos form button[type=submit]')`, 'Start Shift submit launch 7');
+  await waitFor(`document.body.innerText.includes('Shift Khuli Hui Hai')`, 8000, 'open shift banner launch 7');
+  await clickEl(`[...document.querySelectorAll('#screen button')].find(b => b.textContent.includes('Sale Screen Par Jayein'))`, 'back to sale launch 7');
+  await waitFor(`document.querySelector('.pos-wrap')`, 8000, 'sale screen again launch 7');
+  await clickEl(`[...document.querySelectorAll('.pos-type-btn')].find(b => b.textContent.includes('Dine-in'))`, 'Dine-in type launch 7');
+  await waitFor(`document.querySelector('.pos-table-btn')`, 8000, 'table picker launch 7');
+  await sleep(600);
+  const tm7a = await ev(`(() => ({ btns: document.querySelectorAll('.pos-table-btn').length, manage: document.querySelectorAll('[data-tm-manage]').length }))()`);
+  log('L7b table picker shows 9 tables + exactly 1 "Tables Manage karein" button (tables.js MutationObserver wiring, no duplicate)', tm7a.btns === 9 && tm7a.manage === 1, JSON.stringify(tm7a));
+  await clickEl(`document.querySelector('[data-tm-manage]')`, 'Tables Manage karein');
+  await waitFor(`document.getElementById('tables-manager-overlay')`, 8000, 'Manage Tables dialog');
+  const tm7b = await ev(`(() => ({ rows: document.querySelectorAll('.tm-row').length, names: [...document.querySelectorAll('.tm-name')].map(n => n.textContent) }))()`);
+  log('L7c Manage Tables dialog opens + lists 9 tables (P3-2)', tm7b.rows === 9 && tm7b.names.includes('Table 3'), JSON.stringify(tm7b));
+  await clickEl(`document.querySelector('.tm-row[data-id="3"] button')`, 'Rename Table 3');
+  await sleep(300);
+  await ev(`(() => { const i = document.querySelector('.tm-row[data-id="3"] input'); if (!i) return false; i.value = 'VIP 3'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await clickEl(`document.querySelector('.tm-row[data-id="3"] button.btn-primary')`, 'rename Save');
+  await sleep(400);
+  const tm7c = await ev(`(() => ({ vip: [...document.querySelectorAll('.tm-name')].map(n => n.textContent).includes('VIP 3'), rows: document.querySelectorAll('.tm-row').length }))()`);
+  log('L7d rename Table 3 -> "VIP 3" in the dialog (id stays 3, name only)', tm7c.vip === true && tm7c.rows === 9, JSON.stringify(tm7c));
+  for (let i = 0; i < 6; i++) { await clickEl(`document.getElementById('tm-add')`, 'Add table ' + (i + 1)); await sleep(300); }
+  const tm7d = await ev(`(() => ({ rows: document.querySelectorAll('.tm-row').length, addDisabled: (document.getElementById('tm-add') || {}).disabled === true, note: (document.getElementById('tm-max-note') || {}).textContent || '', refused16: (DB.addTable() || {}).ok === false }))()`);
+  log('L7e adding tables stops at 15: 15 rows, Add disabled + "15 tables" note, 16th add refused (P3-2 / DB.MAX_TABLES)', tm7d.rows === 15 && tm7d.addDisabled === true && tm7d.note.includes('15 tables') && tm7d.refused16 === true, JSON.stringify(tm7d));
+  await screenshot('18-tables-v230.png');
+  await clickEl(`document.getElementById('tm-close')`, 'close Manage Tables');
+  await sleep(300);
+  await clickEl(`[...document.querySelectorAll('.pos-type-btn')].find(b => b.textContent.includes('Dine-in'))`, 'Dine-in type again');
+  await sleep(500);
+  const tm7e = await ev(`(() => ({ btns: document.querySelectorAll('.pos-table-btn').length, vip: [...document.querySelectorAll('.pos-table-btn')].some(b => b.textContent.includes('VIP 3')), t14: [...document.querySelectorAll('.pos-table-btn')].some(b => b.textContent.includes('Table 14')), t3again: [...document.querySelectorAll('.pos-table-btn')].some(b => b.textContent.includes('Table 3')), manage: document.querySelectorAll('[data-tm-manage]').length }))()`);
+  log('L7f picker re-renders from DB.listTables(): 15 table buttons incl. renamed "VIP 3" + "Table 14" (rename ne "Table 3" naam khaali kiya tha, is liye adds 3, 10-14 bharte hain — "Table 15" nahi banta), still exactly 1 Manage button', tm7e.btns === 15 && tm7e.vip === true && tm7e.t14 === true && tm7e.t3again === true && tm7e.manage === 1, JSON.stringify(tm7e));
+  await clickEl(`[...document.querySelectorAll('.pos-table-btn')].find(b => b.textContent.includes('VIP 3'))`, 'VIP 3 table');
+  await waitFor(`document.getElementById('pos-person')`, 8000, 'waiter picker');
+  const wr7 = await ev(`(() => ({ opts: [...document.querySelector('#pos-person').options].map(o => o.value), label: (document.querySelector('#pos-person') || {}).closest('.pos-cashier').innerText || '' }))()`);
+  log('L7g waiter picker on Dine-in (P3-3): Waiter label + Ahmed (Waiter role first) in the options', wr7.opts.includes('Ahmed') && wr7.label.includes('Waiter'), JSON.stringify(wr7));
+  await setSelect(`document.getElementById('pos-person')`, 'Ahmed');
+  const fajitaCard7 = `[...document.querySelectorAll('.pos-card')].find(c => ((c.querySelector('.pos-card-name') || {}).textContent || '').trim() === 'Fajita S')`;
+  await clickEl(fajitaCard7, 'Fajita S card launch 7');
+  await clickEl(`document.querySelector('.pos-price-btn')`, 'price edit button');
+  await waitFor(`document.getElementById('pos-price-overlay')`, 8000, 'price edit dialog');
+  const pe7a = await ev(`(() => ({ shown: !!document.getElementById('pos-price-overlay'), cur: (document.getElementById('pos-price-input') || {}).value }))()`);
+  await ev(`(() => { const i = document.getElementById('pos-price-input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeInto(`document.getElementById('pos-price-input')`, 'new price 550', '550');
+  await clickEl(`document.getElementById('pos-price-save')`, 'price Save');
+  await sleep(400);
+  const pe7b = await ev(`(() => ({ overlayGone: !document.getElementById('pos-price-overlay'), editedTag: document.body.innerText.includes('(rate badla gaya)'), price550: document.body.innerText.includes('Rs 550') }))()`);
+  log('L7h runtime price edit (P3-4): dialog opens at master Rs 600, edited to Rs 550, cart shows "(rate badla gaya)" + Rs 550', pe7a.shown === true && pe7a.cur === '600' && pe7b.overlayGone === true && pe7b.editedTag === true && pe7b.price550 === true, JSON.stringify({ pe7a, pe7b }));
+  await clickEl(`document.getElementById('pos-complete')`, 'Complete sale launch 7');
+  await waitFor(`document.getElementById('pos-confirm-overlay')`, 8000, 'confirmation overlay');
+  const cf7 = await ev(`(() => { const o = document.getElementById('pos-confirm-overlay'); return o ? o.innerText : ''; })()`);
+  log('L7i confirmation overlay appears on sale completion with the flag ON (P3-1): "Bill Confirm Karein" + Waiter Ahmed + Rs 550 total', /Bill Confirm Karein/.test(cf7) && /Waiter: Ahmed/.test(cf7) && /Rs 550/.test(cf7), cf7.slice(0, 200).replace(/\n/g, ' | '));
+  await clickEl(`document.getElementById('pos-confirm-ok')`, 'Confirm sale');
+  await waitFor(`document.getElementById('bill-preview-overlay').style.display === 'flex'`, 10000, 'bill preview launch 7');
+  const bill7 = await ev(`document.getElementById('bill-preview-body').innerText`);
+  log('L7j sale completes on Confirm -> bill SL-0001 prints edited Rs 550 + Waiter: Ahmed (P3-4 stamped price)', /SL-0001/.test(bill7) && /Rs 550/.test(bill7) && /Waiter: Ahmed/.test(bill7), bill7.slice(0, 200).replace(/\n/g, ' | '));
+  const bb7 = await ev(`(() => ({ wa: !!document.getElementById('bill-preview-whatsapp'), waText: (document.getElementById('bill-preview-whatsapp') || {}).textContent || '', pdf: !!document.getElementById('bill-preview-pdf') }))()`);
+  log('L7k bill view shows WhatsApp + PDF buttons (P3-5)', bb7.wa === true && /WhatsApp par Bhejein/.test(bb7.waText) && bb7.pdf === true, JSON.stringify(bb7));
+  await screenshot('19-bill-v230.png');
+  const ph7none = { hasPhone: /Phone:/.test(bill7), hasNull: /null/.test(bill7) };
+  await ev(`(() => { DB.state.settings.phone = '03331234567'; DB.state.settings.phone2 = '03337654321'; DB.save(); window.Screens.SaleBill.showBill(DB.state.sales[DB.state.sales.length - 1].id); return true; })()`);
+  await sleep(400);
+  const bill7both = await ev(`document.getElementById('bill-preview-body').innerText`);
+  await ev(`(() => { DB.state.settings.phone2 = ''; DB.save(); window.Screens.SaleBill.showBill(DB.state.sales[DB.state.sales.length - 1].id); return true; })()`);
+  await sleep(400);
+  const bill7one = await ev(`document.getElementById('bill-preview-body').innerText`);
+  log('L7l phone2 line on the bill (P3-7): none -> no Phone line and no "null"; both -> "03331234567 / 03337654321"; one -> "Phone: 03331234567" only',
+    ph7none.hasPhone === false && ph7none.hasNull === false && /03331234567 \/ 03337654321/.test(bill7both) && /Phone: 03331234567/.test(bill7one) && !/03337654321/.test(bill7one),
+    JSON.stringify({ none: ph7none, both: /03331234567 \/ 03337654321/.test(bill7both), one: /Phone: 03331234567/.test(bill7one) }));
+  await clickEl(`document.getElementById('bill-preview-close')`, 'close bill preview launch 7');
+  await sleep(300);
+  await clickEl(`[...document.querySelectorAll('.pos-type-btn')].find(b => b.textContent.includes('Online Delivery'))`, 'Online Delivery type');
+  await waitFor(`document.getElementById('pos-person')`, 8000, 'rider picker');
+  const rd7 = await ev(`(() => ({ opts: [...document.querySelector('#pos-person').options].map(o => o.value), label: (document.querySelector('#pos-person') || {}).closest('.pos-cashier').innerText || '' }))()`);
+  log('L7m rider picker on Online Delivery (P3-3): Rider label + Bilal (Rider role first) in the options', rd7.opts.includes('Bilal') && rd7.label.includes('Rider'), JSON.stringify(rd7));
+  await setSelect(`document.getElementById('pos-person')`, 'Bilal');
+  await clickEl(`document.getElementById('logout-btn')`, 'logout counter launch 7');
+  await waitFor(`document.querySelectorAll('.login-role-card').length === 3`, 8000, 'login cards owner launch 7');
+  await loginAs('rahmanullah', '1234');
+  await waitFor(`document.getElementById('logout-btn')`, 15000, 'owner logged in launch 7');
+  await navTo('Products');
+  await waitFor(`document.querySelectorAll('.product-card').length === 140`, 15000, 'products cards launch 7');
+  await clickEl(`[...document.querySelectorAll('.product-card')].find(c => ((c.querySelector('.p-name') || {}).textContent || '').trim() === 'Fajita S')`, 'Fajita S product card');
+  await waitFor(`document.getElementById('item-form-overlay').style.display === 'flex'`, 8000, 'product detail launch 7');
+  const det7 = await ev(`document.getElementById('item-form-body').innerText`);
+  await clickEl(`document.getElementById('detail-edit-btn')`, 'detail Edit');
+  await waitFor(`document.getElementById('pf-foodcost')`, 8000, 'food cost field in product form');
+  const fcForm7 = await ev(`(() => ({ val: (document.getElementById('pf-foodcost') || {}).value }))()`);
+  log('L7n Owner product detail shows Food Cost row Rs 120 (ui.js gap 3) + Products edit form prefills Food Cost 120 (P3-8)', /Food Cost/.test(det7) && /Rs 120/.test(det7) && fcForm7.val === '120', JSON.stringify({ det: det7.slice(0, 200).replace(/\n/g, ' | '), fcForm7 }));
+  await clickEl(`document.getElementById('item-form-x')`, 'close product form launch 7');
+  try { await ev(`window.close()`); } catch (e) { /* page closing */ }
+  const exited7 = await waitForAppExit();
+  if (!exited7) { try { app.kill('SIGKILL'); } catch (e) {} }
+  log('L7o launch 7 closes cleanly', exited7 === true, 'exited=' + exited7);
+
+  log('zero console errors / exceptions across all 7 launches', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' ; '));
 } catch (e) {
   log('HARNESS ERROR: ' + e.message, false);
 } finally {
