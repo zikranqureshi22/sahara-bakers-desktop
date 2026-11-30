@@ -681,3 +681,40 @@ body.pos-only .app-header { justify-content: flex-end; }
 .pos-dialog-err:empty { display: none; }
 .pos-reason-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .pos-reason-chip.active { background: #f97316; color: #fff; border-color: #f97316; }
+
+/* v2.3.0 — Worker E: confirmation-bill toggle + breakdown picker */
+.ps-confirm-row { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 10px 0; cursor: pointer; }
+.ps-confirm-row input { width: 18px; height: 18px; accent-color: #f97316; }
+.ss-group-select { min-width: 220px; }
+
+/* v2.3.0 — Worker D: Excel (.xlsx) import + CSV Food Cost column */
+.menu-io-xlsx-hint { font-size: 12px; }
+
+/* v2.3.0 — Worker C: Tables Manager dialog (P3-2) + Food Cost field (P3-8) */
+.tm-card { width: min(560px, 94vw); max-height: 86vh; overflow-y: auto; }
+.tm-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.tm-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #4a3d33; border-radius: 10px; background: #241d18; }
+.tm-name { font-weight: 700; font-size: 16px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tm-badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.tm-badge-free { color: #86efac; border: 1px solid #166534; }
+.tm-badge-busy { color: #fca5a5; border: 1px solid #dc2626; }
+.tm-row .input { flex: 1; min-width: 0; }
+.tm-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tm-note { font-size: 13px; color: #b8a99c; margin: 8px 0 0; }
+.tm-note:empty { display: none; }
+.tm-err { color: #f87171; font-weight: 700; font-size: 14px; margin: 8px 0 0; }
+.tm-err:empty { display: none; }
+.tm-manage-btn { margin-top: 10px; }
+
+/* v2.3.0 — Worker B: POS cart/bill UI (P3-1 confirmation bill, P3-3 waiter/rider, P3-4 price edit, P3-6 swipe-to-remove) */
+.pos-line-swipe { position: relative; overflow: hidden; border-radius: 8px; }
+.pos-line-swipe-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 14px; background: #b91c1c; color: #fff; font-weight: 800; font-size: 13px; opacity: 0; transition: opacity .12s ease; pointer-events: none; }
+.pos-line-swipe.swiping .pos-line-swipe-hint { opacity: 1; }
+.pos-line-swipe .pos-line { position: relative; z-index: 1; touch-action: pan-y; transition: transform .12s ease; will-change: transform; }
+.pos-line-edited { outline: 1px dashed #f97316; outline-offset: -1px; }
+.pos-edited-tag { color: #fdba74; font-weight: 800; font-size: 12px; }
+.pos-price-btn { font-weight: 800; white-space: nowrap; }
+.pos-price-btn:hover { border-color: #f97316; color: #fdba74; }
+.pos-confirm-box { max-width: 520px; }
+.pos-confirm-box table { width: 100%; }
+.pos-confirm-box .r-right { text-align: right; }

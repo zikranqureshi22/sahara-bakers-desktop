@@ -30,7 +30,7 @@
     }
   },
   "dependencies": {},
-  "description": "Sahara Bakers — godown stock system: central warehouse supplying 3 branches. Stock in/out, branch transfers with 80mm thermal bill, purchases, low-stock notices. Offline, local-first. v2.2.0 adds: Counter Sale cards without stock quantity, % discount + bulk qty entry, Save KOT No Print, incremental KOT numbers, repeat-customer lookup, Deal Builder, unit pairs + min-stock states, low-stock print, inventory dashboard, menu/CSV import, expense categories + reports, Tafseel analytics, printer picker + Test Print, Split KOT stations, native network ESC/POS printing, custom staff roles + attendance tab.",
+  "description": "Sahara Bakers — godown stock system: central warehouse supplying 3 branches. Stock in/out, branch transfers with 80mm thermal bill, purchases, low-stock notices. Offline, local-first. v2.3.0 adds: confirmation bill before the final bill, manageable dine-in tables (rename/add/delete, max 15) with merged orders, waiter/rider pickers on bills and KOT, runtime price edit per sale line, WhatsApp bill share + PDF, swipe-to-remove cart lines, second phone on bills, food-cost field (gated like cost price), Excel (.xlsx) product import, waiter/rider breakdown in Sales Summary, confirmation-bill toggle and Phone 2 in settings.",
   "devDependencies": {
     "electron": "^38",
     "electron-builder": "^26"
@@ -47,5 +47,5 @@
     "test": "node tests/db-test.mjs",
     "test:electron": "node tests/test.mjs"
   },
-  "version": "2.2.0"
+  "version": "2.3.0"
 }
