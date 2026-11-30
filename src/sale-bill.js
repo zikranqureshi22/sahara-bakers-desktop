@@ -31,6 +31,27 @@ if (window.App) window.App.state = DB.state;
 function S() { return (window.App && window.App.state) || state; }
 function money(n) { return window.App.money(n); }
 function esc(s) { return window.esc(s); }
+function notify(m, t) { if (window.App && window.App.notify) window.App.notify(m, t); }
+/* v2.3.0 P3-7 — phone line: "phone / phone2" jab dono hon, aik ho
+ * to wahi aik, dono khaali hon to koi line nahi. "null" /
+ * "undefined" kabhi nahi chhapta — har value guard hoti hai. */
+function cleanPhone(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s || s === 'null' || s === 'undefined') return '';
+  return s;
+}
+function phoneLine() {
+  const st = S();
+  const p1 = cleanPhone(st.settings && st.settings.phone);
+  const p2 = cleanPhone(st.settings && st.settings.phone2);
+  if (p1 && p2) return p1 + ' / ' + p2;
+  return p1 || p2;
+}
+/* Road Side sale orderType 'takeaway' hoti hai, note mein marker
+ * hota hai (freeze §c.1) — rider isi se pehchana jata hai. */
+function isRoadSideSale(sale) {
+  return !!(sale && sale.note && String(sale.note).indexOf('Road Side') !== -1);
+}
 function fmtDate(iso) {
   if (!iso) return '—';
   try {
@@ -104,6 +125,7 @@ function saleBillHtml(saleIdOrSale) {
   return '' +
     logoHtml +
     '<div class="r-center r-bold">' + esc(st.settings.businessName || 'Sahara Bakers') + '</div>' +
+    (phoneLine() ? '<div class="r-center">Phone: ' + esc(phoneLine()) + '</div>' : '') +
     '<div class="r-line"></div>' +
     '<div class="r-center r-bold">Sale Bill</div>' +
     (sale.voidedAt
@@ -116,6 +138,10 @@ function saleBillHtml(saleIdOrSale) {
     '<div>Order Type: ' + esc(orderTypeLabel(sale)) + '</div>' +
     '<div>Location: ' + esc(locationName(sale)) + '</div>' +
     (sale.cashierName ? '<div>Cashier: ' + esc(sale.cashierName) + '</div>' : '') +
+    /* v2.3.0 P3-3 — dine-in par waiter, delivery / road-side par
+     * rider; naam ho to hi line chhapti hai. */
+    (sale.orderType === 'dine_in' && sale.waiterName ? '<div>Waiter: ' + esc(sale.waiterName) + '</div>' : '') +
+    ((sale.orderType === 'delivery' || isRoadSideSale(sale)) && sale.riderName ? '<div>Rider: ' + esc(sale.riderName) + '</div>' : '') +
     (sale.recordedBy ? '<div>Recorded By: ' + esc(sale.recordedBy) + '</div>' : '') +
     (khataName ? '<div>Khata Customer: ' + esc(khataName) + '</div>' : '') +
     (noteText ? '<div>Note: ' + esc(noteText) + '</div>' : '') +
@@ -151,7 +177,9 @@ function showSaleBill(saleIdOrSale) {
     return false;
   }
   if (window.App.showBillPreviewHtml) {
-    return window.App.showBillPreviewHtml(saleBillHtml(bill.sale), function () { return printSaleBill(bill.sale); });
+    const shown = window.App.showBillPreviewHtml(saleBillHtml(bill.sale), function () { return printSaleBill(bill.sale); });
+    if (shown) wireBillButtons(bill);   // v2.3.0 P3-5: WhatsApp + PDF
+    return shown;
   }
   return false;
 }
@@ -166,7 +194,90 @@ async function printSaleBill(saleIdOrSale) {
   return false;
 }
 
-window.Screens.SaleBill = { showBill: showSaleBill, printBill: printSaleBill };
+/* ---------- v2.3.0 P3-5: WhatsApp bill share + PDF ----------
+ * WhatsApp: bill ka mukhtasar text (bill no, date, lines qty ×
+ * price, total, payment, branch) URL-encode kar ke wa.me/?text=...
+ * par khola jata hai — URL mein KOI phone number nahi hota, is
+ * liye WhatsApp khud contact chunne deta hai. Electron shell
+ * guarded require se; na mile to window.open fallback.
+ * PDF: preview modal ka maujooda "Save PDF" button (ui.js /
+ * index.html) window.print() karta hai — print dialog se "Save as
+ * PDF" chuna jata hai; yahan usi button ko is bill se dobara wire
+ * kiya jata hai taake PDF hamesha isi bill ki bane. */
+function saleBillShareText(bill) {
+  const sale = bill.sale;
+  const lines = bill.lines || [];
+  const out = [];
+  out.push((S().settings.businessName || 'Sahara Bakers') + ' — Sale Bill ' + saleBillNo(sale));
+  out.push('Date: ' + fmtDate(sale.occurredAt));
+  out.push('Order: ' + orderTypeLabel(sale));
+  if (sale.orderType === 'dine_in' && sale.waiterName) out.push('Waiter: ' + sale.waiterName);
+  if ((sale.orderType === 'delivery' || isRoadSideSale(sale)) && sale.riderName) out.push('Rider: ' + sale.riderName);
+  lines.forEach((l) => {
+    out.push(l.name + ' x ' + l.quantity + ' @ ' + money(l.unitPrice) + ' = ' + money((Number(l.quantity) || 0) * (Number(l.unitPrice) || 0)));
+  });
+  out.push('Total: ' + money(sale.total) + ' (' + (sale.paymentMethod || '') + ')');
+  out.push('Branch: ' + locationName(sale));
+  out.push('Shukriya — phir tashreef laein');
+  return out.join('\n');
+}
+function openExternalUrl(url) {
+  try {
+    const shell = require('electron').shell;
+    if (shell && typeof shell.openExternal === 'function') { shell.openExternal(url); return true; }
+  } catch (e) { /* fall through to window.open */ }
+  try { window.open(url, '_blank'); return true; } catch (e2) { return false; }
+}
+function shareSaleBillWhatsApp(saleIdOrSale) {
+  const bill = resolveBill(saleIdOrSale);
+  if (!bill || !bill.sale) { notify('Issue — Sale nahi mili — WhatsApp share nahi ho saka', 'error'); return false; }
+  const url = 'https://wa.me/?text=' + encodeURIComponent(saleBillShareText(bill));
+  if (!openExternalUrl(url)) { notify('Issue — WhatsApp nahi khul saka', 'error'); return false; }
+  return true;
+}
+/* Bill preview modal (index.html/ui.js — Worker B ki files nahi)
+ * mein WhatsApp button DOM se lagayein: modal band hote hi button
+ * hat jata hai taake agle (ghair-sale) bill preview par purana
+ * button na reh jaye. */
+var whatsappCloseWired = false;
+function wireBillButtons(bill) {
+  const actions = document.querySelector('.bill-preview-actions');
+  if (!actions) return;
+  let btn = document.getElementById('bill-preview-whatsapp');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'bill-preview-whatsapp';
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.textContent = 'WhatsApp par Bhejein';
+    actions.appendChild(btn);
+    if (!whatsappCloseWired) {
+      whatsappCloseWired = true;
+      const removeBtn = function () {
+        const b = document.getElementById('bill-preview-whatsapp');
+        if (b && b.parentNode) b.parentNode.removeChild(b);
+      };
+      ['bill-preview-close', 'bill-preview-x', 'bill-preview-print'].forEach((id) => {
+        const c = document.getElementById(id);
+        if (c) c.addEventListener('click', removeBtn);
+      });
+    }
+  }
+  btn.onclick = function () { shareSaleBillWhatsApp(bill.sale); };
+  // PDF: maujooda Save PDF button ko is bill se wire karein —
+  // window.print() khulta hai, dialog se "Save as PDF" chunein.
+  const pdfBtn = document.getElementById('bill-preview-pdf');
+  if (pdfBtn) {
+    pdfBtn.onclick = function () {
+      const area = document.getElementById('receipt-print');
+      if (area) area.innerHTML = saleBillHtml(bill.sale);
+      try { window.print(); } catch (e) { /* ignore */ }
+      notify('Print dialog khul gaya — PDF save karne ke liye "Save as PDF" chunein', 'info');
+    };
+  }
+}
+
+window.Screens.SaleBill = { showBill: showSaleBill, printBill: printSaleBill, whatsappShare: shareSaleBillWhatsApp, shareText: saleBillShareText };
 window.App.showSaleBill = showSaleBill;
 window.App.printSaleBill = printSaleBill;
 window.App.saleBillHtml = saleBillHtml;

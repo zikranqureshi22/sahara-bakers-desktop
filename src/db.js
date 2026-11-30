@@ -123,6 +123,10 @@ function emptyState() {
     // v2.2.0 — deal components (D1) + expense categories (E1).
     dealComponents: [],
     expenseCategories: [],
+    // v2.3.0 — dine-in tables (P3-2, S19/L10). Row {id, name}; the
+    // id IS the tableNo used by sales/heldOrders (defaults 1-9).
+    // Seeded with Table 1-9 by listTables()/migration when empty.
+    tables: [],
     // PIN brute-force protection: per-username
     // { attempts, lockedUntil } — persisted here so restarting the app
     // does NOT reset the counter or the lock.
@@ -159,7 +163,15 @@ function emptyState() {
       savedPrinters: [],
       printerTestedAt: null,
       kotSeq: {},
-      v220Migrated: false
+      v220Migrated: false,
+      // v2.3.0 settings (defaults; see the v2.3.0 freeze doc §2).
+      // confirmationBill: P3-1 — final bill se pehle confirmation
+      // bill dikhayein (default ON); phone2: business ka dusra
+      // phone (S22 — bill par "phone / phone2" chhapta hai jab
+      // dono hon); v230Migrated: v2.3.0 migration flag.
+      confirmationBill: true,
+      phone2: '',
+      v230Migrated: false
     }
   };
 }
@@ -182,6 +194,12 @@ const DB = {
   // v2.2.0 (T1): the 4 staff-role presets. addStaff also accepts any
   // free-text custom role (max 40 chars) — presets are UI shortcuts.
   STAFF_ROLES: ['Cashier', 'Rider', 'Road Side Waiter', 'Waiter'],
+  // v2.3.0 (P3-2): the 9 default dine-in table names. listTables()
+  // seeds these (ids 1-9) the first time the list is empty.
+  DEFAULT_TABLES: ['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table 5',
+    'Table 6', 'Table 7', 'Table 8', 'Table 9'],
+  // v2.3.0 (P3-2): at most 15 tables (AsanBilling S19: up to 10-15).
+  MAX_TABLES: 15,
   // Set by load(): true when the data was recovered from a backup/seed.
   recoveredFromBackup: false,
   loadError: null,
@@ -237,7 +255,7 @@ const DB = {
       'sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments',
       'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales',
       'batches', 'wastage', 'expenses', 'recipes',
-      'dealComponents', 'expenseCategories'].forEach((coll) => {
+      'dealComponents', 'expenseCategories', 'tables'].forEach((coll) => {
       (st[coll] || []).forEach((r) => trackMax(coll, r.id));
     });
     this.indexes = idx;
@@ -669,6 +687,54 @@ const DB = {
         if (changed) { this.buildIndexes(); try { this.save(); } catch (e) { /* migration lives in memory until the next save */ } }
       } catch (e) { /* a failed migration must never block loading */ }
     }
+    // v2.3.0 migration (flag-guarded by settings.v230Migrated, runs
+    // exactly once on a v2.2.0 data file, never again). Fresh v2.3.0
+    // seeds already carry the flag as true, so this is a no-op there.
+    // A SAFETY BACKUP is taken FIRST (only when the file holds
+    // products, same rule as v210/v220 — an empty state writes no
+    // backup).
+    //   (a) New table `tables` created as [] when missing, then
+    //       SEEDED with the 9 defaults (Table 1-9, ids 1-9) ONLY
+    //       when the table is empty.
+    //   (b) Missing fields filled on EXISTING rows only (never a
+    //       value overwritten): products get foodCost = null; sales
+    //       + heldOrders get waiterName/riderName = null.
+    //   (c) Missing settings keys filled with defaults
+    //       (confirmationBill true, phone2 ''); existing settings
+    //       are never changed.
+    //   (d) No row is ever overwritten — name/price/stock/photo/PIN
+    //       untouched; no live transactions are seeded.
+    if (!this.state.settings || !this.state.settings.v230Migrated) {
+      try {
+        if ((this.state.products || []).length > 0) {
+          try { this.backup(); } catch (e) { /* safety backup is best-effort */ }
+        }
+        let changed = false;
+        if (!Array.isArray(this.state.tables)) { this.state.tables = []; changed = true; }
+        if ((this.state.tables || []).length === 0) {
+          this.state.tables = this.DEFAULT_TABLES.map((name, i) => ({ id: i + 1, name }));
+          changed = true;
+        }
+        (this.state.products || []).forEach((p) => {
+          if (p.foodCost === undefined) { p.foodCost = null; changed = true; }
+        });
+        (this.state.sales || []).forEach((s) => {
+          if (s.waiterName === undefined) { s.waiterName = null; changed = true; }
+          if (s.riderName === undefined) { s.riderName = null; changed = true; }
+        });
+        (this.state.heldOrders || []).forEach((h) => {
+          if (h.waiterName === undefined) { h.waiterName = null; changed = true; }
+          if (h.riderName === undefined) { h.riderName = null; changed = true; }
+        });
+        if (!this.state.settings) this.state.settings = {};
+        const s230 = this.state.settings;
+        const fill230 = (k, v) => { if (s230[k] == null) { s230[k] = v; changed = true; } };
+        fill230('confirmationBill', true);
+        fill230('phone2', '');
+        s230.v230Migrated = true;
+        if (changed) { this.buildIndexes(); try { this.save(); } catch (e) { /* migration lives in memory until the next save */ } }
+      } catch (e) { /* a failed migration must never block loading */ }
+    }
     // Field defaults for older rows (idempotent, runs every load):
     // products without expiryTracked behave as not tracked, and
     // without costPrice as "no production cost yet". No row is ever
@@ -679,15 +745,20 @@ const DB = {
       if (p.purchaseUnit === undefined) p.purchaseUnit = null;
       if (p.usageUnit === undefined) p.usageUnit = null;
       if (p.conversionFactor === undefined) p.conversionFactor = null;
+      if (p.foodCost === undefined) p.foodCost = null;
     });
-    // v2.2.0 field defaults (same rule: fill only when missing).
+    // v2.3.0 field defaults (same rule: fill only when missing).
     (this.state.sales || []).forEach((s) => {
       if (s.discountType === undefined) s.discountType = 'flat';
       if (s.discountPercent === undefined) s.discountPercent = null;
       if (s.saveKotNoPrint === undefined) s.saveKotNoPrint = false;
+      if (s.waiterName === undefined) s.waiterName = null;
+      if (s.riderName === undefined) s.riderName = null;
     });
     (this.state.heldOrders || []).forEach((h) => {
       if (h.saveKotNoPrint === undefined) h.saveKotNoPrint = false;
+      if (h.waiterName === undefined) h.waiterName = null;
+      if (h.riderName === undefined) h.riderName = null;
     });
     (this.state.deletedSales || []).forEach((d) => {
       if (d.reason === undefined) d.reason = '';
@@ -716,8 +787,11 @@ const DB = {
     if (!Array.isArray(this.state.settings.savedPrinters)) this.state.settings.savedPrinters = [];
     if (this.state.settings.printerTestedAt === undefined) this.state.settings.printerTestedAt = null;
     if (this.state.settings.kotSeq == null || typeof this.state.settings.kotSeq !== 'object') this.state.settings.kotSeq = {};
+    if (this.state.settings.confirmationBill == null) this.state.settings.confirmationBill = true;
+    if (this.state.settings.phone2 == null) this.state.settings.phone2 = '';
     if (!Array.isArray(this.state.dealComponents)) this.state.dealComponents = [];
     if (!Array.isArray(this.state.expenseCategories)) this.state.expenseCategories = [];
+    if (!Array.isArray(this.state.tables)) this.state.tables = [];
     this.buildIndexes();
     return this.state;
   },
@@ -1350,11 +1424,17 @@ const DB = {
       // v2.2.0 (I2): purchase→usage unit pair. purchaseUnit/usageUnit
       // are free text (max 30 chars); conversionFactor is > 0 or null
       // (null = 1). purchasePrice/costPrice are still always dropped.
-      'purchaseUnit', 'usageUnit', 'conversionFactor'];
+      'purchaseUnit', 'usageUnit', 'conversionFactor',
+      // v2.3.0 (P3-8/I7): foodCost — number >= 0, ya null (clear).
+      // purchasePrice/costPrice ki tarah drop NAHI hota; foodCost
+      // ka profit/costing par koi asar nahi (dekhein foodCostFor).
+      'foodCost'];
     const next = {};
     allowed.forEach((k) => { if (clean[k] !== undefined) next[k] = clean[k]; });
     if (next.name != null && String(next.name).trim() === '') return { ok: false, message: 'Item ka naam khaali nahi ho sakta.' };
     if (next.price != null && (isNaN(Number(next.price)) || Number(next.price) < 0)) return { ok: false, message: 'Price durust likhein (0 ya zyada).' };
+    if (next.foodCost != null && (isNaN(Number(next.foodCost)) || Number(next.foodCost) < 0)) return { ok: false, message: 'Food cost durust likhein (0 ya zyada, ya khaali).' };
+    if (next.foodCost != null) next.foodCost = Number(next.foodCost);
     if (next.purchaseUnit != null && String(next.purchaseUnit).length > 30) return { ok: false, message: 'Purchase unit 30 characters se zyada nahi ho sakti.' };
     if (next.usageUnit != null && String(next.usageUnit).length > 30) return { ok: false, message: 'Usage unit 30 characters se zyada nahi ho sakti.' };
     if (next.conversionFactor != null && (isNaN(Number(next.conversionFactor)) || Number(next.conversionFactor) <= 0 || Number(next.conversionFactor) > 1000000)) {
@@ -1379,6 +1459,19 @@ const DB = {
     if (user.role === 'Owner') return true;
     if (user.role === 'Manager') return (this.state.settings || {}).managerCanSeeCost === true;
     return false;
+  },
+
+  // v2.3.0 (P3-8/I7): foodCost ki READ gating — bilkul
+  // purchasePrice jaisi. Product par foodCost raw save hota hai
+  // (null = koi food cost nahi), lekin UI ko sirf tab dikhana hai
+  // jab canSeeCost(user) true ho — warna null. Food cost ka profit
+  // ya costing se koi lena-dena nahi: profit hamesha purchasePrice
+  // se banta hai (dekhein getSalesSummary lineCost), aur koi
+  // purchase foodCost kabhi nahi likhta.
+  foodCostFor(product, user) {
+    if (!product) return null;
+    if (!this.canSeeCost(user)) return null;
+    return (product.foodCost == null || isNaN(Number(product.foodCost))) ? null : Number(product.foodCost);
   },
 
   // Owner-only cost setter: the ONLY way to change an item's
@@ -1537,6 +1630,15 @@ const DB = {
     return (this.state.shiftExpenses || []).filter((e) => String(e.shiftId) === String(shiftId));
   },
 
+  // v2.3.0 (P3-3): waiter/rider naam — trim, max 80 chars (zyada
+  // lamba naam 80 par kaat diya jata hai, sale reject nahi hoti),
+  // khaali ho to null.
+  _cleanPersonName(v) {
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return null;
+    return s.slice(0, 80);
+  },
+
   /* ================= v2.1.0 — counter sales ================= */
   // Counter sale, as ONE validated transaction.
   //   createSale({ lines: [{productId, qty}], orderType, tableNo,
@@ -1545,7 +1647,11 @@ const DB = {
   //     discountPercent (0-100, only for 'percent'), deliveryCharges,
   //     serviceCharge, amountPaid, clientRef,
   //     shiftId, cashierId, cashierName, note, recordedBy, occurredAt,
-  //     saveKotNoPrint (v2.2.0 P2-2 — KOT save ho, print na ho) })
+  //     saveKotNoPrint (v2.2.0 P2-2 — KOT save ho, print na ho),
+  //     waiterName, riderName (v2.3.0 P3-3 — max 80 chars, null),
+  //     lines: [{productId, qty, unitPrice?}] — unitPrice null =
+  //     item ki current price, number >= 0 = runtime override
+  //     (v2.3.0 P3-4; negative poori sale reject karta hai) })
   // Rules (web v53 + v58): an OPEN SHIFT is required — a sale with no open
   // shift is rejected; every line must have a sale price (an unpriced
   // item rejects the whole sale, nothing is cut); stock is deducted
@@ -1609,8 +1715,22 @@ const DB = {
       if (!product) return { ok: false, message: 'Item nahi mila (id ' + ln.productId + ').' };
       if (product.type !== 'finished') return { ok: false, message: '"' + (product.name || '') + '" counter par sale nahi ho sakta — sirf tayyar (finished) items bikte hain.' };
       if (!qty || qty <= 0) return { ok: false, message: '"' + (product.name || '') + '" ki miqdaar durust likhein.' };
-      if (product.price == null || isNaN(Number(product.price))) {
-        return { ok: false, message: '"' + (product.name || '') + '" ka rate nahi hai — pehle is ki price set karein. Sale nahi hui, kuch bhi kata nahi.' };
+      // v2.3.0 (P3-4): runtime price edit — line par unitPrice diya
+      // ho to wahi rate lagta hai (null = item ki current price).
+      // Negative rate poori sale reject karta hai, kuch nahi kat ta.
+      // Override diya ho to be-price item bhi bik sakta hai.
+      let unitPrice = null;
+      if (ln.unitPrice != null && ln.unitPrice !== '') {
+        unitPrice = Number(ln.unitPrice);
+        if (isNaN(unitPrice) || unitPrice < 0) {
+          return { ok: false, message: '"' + (product.name || '') + '" ka rate 0 se kam nahi ho sakta. Sale nahi hui, kuch bhi kata nahi.' };
+        }
+      }
+      if (unitPrice == null) {
+        if (product.price == null || isNaN(Number(product.price))) {
+          return { ok: false, message: '"' + (product.name || '') + '" ka rate nahi hai — pehle is ki price set karein. Sale nahi hui, kuch bhi kata nahi.' };
+        }
+        unitPrice = Number(product.price);
       }
       const avail = this.stockOf(product, locId);
       if (qty > avail && !(this.state.settings && this.state.settings.allowNegativeStock)) {
@@ -1625,7 +1745,7 @@ const DB = {
         picks = fefo.picks;
       }
       checked.push({ productId: product.id, name: product.name, unit: product.unit || '',
-        qty, unitPrice: Number(product.price), lineTotal: qty * Number(product.price),
+        qty, unitPrice, lineTotal: qty * unitPrice,
         availableBefore: avail, picks });
     }
     const subtotal = checked.reduce((a, l) => a + l.lineTotal, 0);
@@ -1682,6 +1802,10 @@ const DB = {
       cashierName: (opts && opts.cashierName) || '',
       voidedAt: null, voidedBy: null,
       saveKotNoPrint: !!(opts && opts.saveKotNoPrint),
+      // v2.3.0 (P3-3): waiter/rider naam bill par chhapta hai
+      // (max 80 chars, null = koi naam nahi).
+      waiterName: this._cleanPersonName(opts && opts.waiterName),
+      riderName: this._cleanPersonName(opts && opts.riderName),
       note: (opts && opts.note) || '', recordedBy, occurredAt: now
     };
     this._ensureColl('sales').push(sale);
@@ -1720,6 +1844,9 @@ const DB = {
   // null. components (v2.2.0 D1): Deals-category line ke components,
   // line qty se scaled — menu/custom/inventory sab bill/KOT par
   // sub-lines ki tarah dikhte hain; baqi lines par [].
+  // v2.3.0 (P3-3/P3-4): sale par waiterName/riderName hote hain
+  // (null = koi naam nahi) aur har line ki stamped unitPrice hoti
+  // hai (runtime override ho to wahi, warna item ki price).
   getSaleBill(saleId) {
     const sale = (this.state.sales || []).find((s) => String(s.id) === String(saleId));
     if (!sale) return null;
@@ -1831,32 +1958,94 @@ const DB = {
   },
 
   /* ================= v2.1.0 — hold orders & tables ================= */
-  // Park a cart: lines are stored as JSON [{itemId, quantity}] with
-  // NO prices — on resume the cart uses each item's CURRENT price.
-  // v2.2.0 (P2-2): opts.saveKotNoPrint (default false) — KOT save
-  // ho, print na ho. Returns { ok, heldOrder } or { ok: false, message }.
+  // Park a cart: lines are stored as JSON [{itemId, quantity}]
+  // with NO price key on UNEDITED lines — on resume the cart uses
+  // each item's CURRENT price; an edited line stores its unitPrice.
+  // opts.saveKotNoPrint (default false) — KOT save ho, print na ho.
+  // v2.3.0 (P3-3): opts.waiterName/riderName (max 80 chars, null)
+  // held order par stamp hote hain aur resume par cart mein wapas
+  // aate hain. v2.3.0 (P3-4): line ki unitPrice SIRF tab store
+  // hoti hai jab billing screen par rate EDIT kiya gaya ho (item ki
+  // current price se mukhtalif); unedited line par unitPrice null
+  // rehta hai aur resume par current price lagti hai.
+  // v2.3.0 (X2 — merged orders): orderType 'dine_in' ho aur us
+  // table par pehle se aik active held order ho to NAYA held order
+  // NAHI banta — nayi lines usi held order mein MERGE hoti hain
+  // (same itemId + same unitPrice → quantity add; mukhtalif
+  // unitPrice → alag line). waiterName/riderName diye hon to
+  // update ho jate hain. Merge hua order wahi tableNo rakhta hai,
+  // is liye nextKotNo/kotSeq ka sequence baghair reset ke aage
+  // chalta hai. Returns { ok, heldOrder, merged } ya
+  // { ok: false, message } (merged: true = purane order mein mila).
   holdOrder(opts) {
     const lines = (opts && Array.isArray(opts.lines)) ? opts.lines : [];
     if (lines.length === 0) return { ok: false, message: 'Pehle cart mein kam az kam aik item add karein.' };
+    const normLines = [];
     for (const ln of lines) {
       const qty = Number(ln.qty) || 0;
-      if (!this.productById(ln.itemId)) return { ok: false, message: 'Item nahi mila (id ' + ln.itemId + ').' };
+      const product = this.productById(ln.itemId);
+      if (!product) return { ok: false, message: 'Item nahi mila (id ' + ln.itemId + ').' };
       if (!qty || qty <= 0) return { ok: false, message: 'Miqdaar durust likhein.' };
+      // Edited price = di hui unitPrice jo item ki current price se
+      // mukhtalif ho (null/blank ya barabar = unedited → key hi
+      // nahi store hoti, resume par current price lagti hai).
+      let unitPrice = null;
+      if (ln.unitPrice != null && ln.unitPrice !== '') {
+        const n = Number(ln.unitPrice);
+        if (isNaN(n) || n < 0) return { ok: false, message: '"' + (product.name || '') + '" ka rate 0 se kam nahi ho sakta.' };
+        if (product.price == null || n !== Number(product.price)) unitPrice = n;
+      }
+      const nl = { itemId: ln.itemId, quantity: qty };
+      if (unitPrice != null) nl.unitPrice = unitPrice;
+      normLines.push(nl);
+    }
+    const orderType = (opts && opts.orderType) || 'takeaway';
+    const tableNo = (opts && opts.tableNo) != null ? Number(opts.tableNo) : null;
+    const waiterName = this._cleanPersonName(opts && opts.waiterName);
+    const riderName = this._cleanPersonName(opts && opts.riderName);
+    // X2: dine-in table par pehle se active held order ho to merge.
+    if (orderType === 'dine_in' && tableNo != null) {
+      const existing = this.heldOrderForTable(tableNo);
+      if (existing) {
+        let raw = [];
+        try { raw = JSON.parse(existing.linesJson || '[]'); } catch (e) { raw = []; }
+        normLines.forEach((nl) => {
+          const same = raw.find((l) =>
+            String(l.itemId) === String(nl.itemId) &&
+            (l.unitPrice == null ? null : Number(l.unitPrice)) === (nl.unitPrice == null ? null : Number(nl.unitPrice)));
+          if (same) same.quantity = (Number(same.quantity) || 0) + nl.quantity;
+          else raw.push({ itemId: nl.itemId, quantity: nl.quantity, unitPrice: nl.unitPrice });
+        });
+        existing.linesJson = JSON.stringify(raw);
+        if (waiterName != null) existing.waiterName = waiterName;
+        if (riderName != null) existing.riderName = riderName;
+        if (opts && opts.saveKotNoPrint === true) existing.saveKotNoPrint = true;
+        return { ok: true, heldOrder: existing, merged: true };
+      }
     }
     const held = {
       id: this.nextId('heldOrders'),
-      orderType: (opts && opts.orderType) || 'takeaway',
-      tableNo: (opts && opts.tableNo) != null ? Number(opts.tableNo) : null,
+      orderType,
+      tableNo,
       branchId: (opts && opts.branchId != null) ? opts.branchId : null,
-      linesJson: JSON.stringify(lines.map((l) => ({ itemId: l.itemId, quantity: Number(l.qty) || 0 }))),
+      linesJson: JSON.stringify(normLines),
       note: (opts && opts.note) || '',
       saveKotNoPrint: !!(opts && opts.saveKotNoPrint),
+      waiterName,
+      riderName,
       recordedBy: (opts && opts.recordedBy) || '',
       createdAt: new Date().toISOString()
     };
     this._ensureColl('heldOrders').push(held);
     this._noteId('heldOrders', held.id);
-    return { ok: true, heldOrder: held };
+    return { ok: true, heldOrder: held, merged: false };
+  },
+  // v2.3.0 (X2): table ka active held dine-in order, ya null.
+  // tableNo = tables row ki id (defaults 1-9).
+  heldOrderForTable(tableNo) {
+    if (tableNo == null) return null;
+    return (this.state.heldOrders || []).find((h) =>
+      h.orderType === 'dine_in' && Number(h.tableNo) === Number(tableNo)) || null;
   },
   // v2.2.0 (P2-2): held order par "Save KOT No Print" flag badlein.
   setHeldOrderKotNoPrint(heldId, flag) {
@@ -1872,7 +2061,10 @@ const DB = {
     sale.saveKotNoPrint = !!flag;
     return { ok: true, sale };
   },
-  // Resume a held order: the cart is rebuilt from CURRENT prices.
+  // Resume a held order: the cart is rebuilt from CURRENT prices —
+  // EXCEPT lines whose price was edited on the billing screen
+  // (v2.3.0 P3-4): un ki stored unitPrice cart mein wapas aati hai.
+  // v2.3.0 (P3-3): cart mein waiterName/riderName bhi hote hain.
   // Returns { ok, cart } or { ok: false, message }.
   resumeHoldOrder(heldId) {
     const held = (this.state.heldOrders || []).find((h) => String(h.id) === String(heldId));
@@ -1881,11 +2073,14 @@ const DB = {
     try { raw = JSON.parse(held.linesJson || '[]'); } catch (e) { raw = []; }
     const lines = raw.map((l) => {
       const p = this.productById(l.itemId);
+      const edited = (l.unitPrice != null && l.unitPrice !== '') ? Number(l.unitPrice) : null;
       return { itemId: l.itemId, quantity: l.quantity, name: (p && p.name) || 'Item',
-        unit: (p && p.unit) || '', unitPrice: p ? p.price : null };
+        unit: (p && p.unit) || '', unitPrice: edited != null ? edited : (p ? p.price : null) };
     });
     return { ok: true, cart: { orderType: held.orderType, tableNo: held.tableNo,
-      branchId: held.branchId, note: held.note, saveKotNoPrint: !!held.saveKotNoPrint, lines } };
+      branchId: held.branchId, note: held.note, saveKotNoPrint: !!held.saveKotNoPrint,
+      waiterName: held.waiterName == null ? null : held.waiterName,
+      riderName: held.riderName == null ? null : held.riderName, lines } };
   },
   deleteHoldOrder(heldId) {
     const before = (this.state.heldOrders || []).length;
@@ -1900,6 +2095,79 @@ const DB = {
       h.orderType === 'dine_in' && Number(h.tableNo) === Number(tableNo));
     if (!held) return { tableNo: Number(tableNo), busy: false, since: null, heldOrderId: null };
     return { tableNo: Number(tableNo), busy: true, since: held.createdAt, heldOrderId: held.id };
+  },
+
+  /* ================= v2.3.0 — dine-in tables (P3-2, S19/L10) ================= */
+  // Tables: rows {id, name}. The id IS the tableNo used by sales
+  // and held orders (defaults 1-9 = Table 1-9), so renaming a table
+  // never breaks a sale or held order — sirf dikhaya gaya naam
+  // badalta hai. Past sales apna tableNo hamesha rakhte hain.
+  // listTables() seeds the 9 defaults the first time the list is
+  // empty (migration bhi yehi karti hai; khaali ki hui list dobara
+  // call par phir defaults se bhar jati hai).
+  listTables() {
+    if (!Array.isArray(this.state.tables)) this.state.tables = [];
+    if (this.state.tables.length === 0) {
+      // Seed sirf khaali list par — ids seedhe 1-9 (map ke andar
+      // nextId() nahi chalta: rows map khatam hone ke baad assign
+      // hote hain, is liye har row ko id 1 milta).
+      this.state.tables = this.DEFAULT_TABLES.map((name, i) => ({ id: i + 1, name }));
+      this.state.tables.forEach((t) => this._noteId('tables', t.id));
+    }
+    return this.state.tables.map((t) => ({ id: t.id, name: t.name }));
+  },
+  // Add a table (max 15). Naam na diya ho to agla khaali
+  // "Table N" naam lagta hai. Returns { ok, table } ya
+  // { ok: false, message }.
+  addTable(name) {
+    if (!Array.isArray(this.state.tables)) this.state.tables = [];
+    if (this.state.tables.length >= this.MAX_TABLES) {
+      return { ok: false, message: 'Table zyada se zyada ' + this.MAX_TABLES + ' ho sakte hain — pehle koi table delete karein.' };
+    }
+    let clean = String(name == null ? '' : name).trim();
+    if (!clean) {
+      let n = 1;
+      const taken = new Set(this.state.tables.map((t) => String(t.name || '').trim().toLowerCase()));
+      while (taken.has(('table ' + n).toLowerCase())) n += 1;
+      clean = 'Table ' + n;
+    }
+    if (clean.length > 60) return { ok: false, message: 'Table ka naam 60 characters se zyada nahi ho sakta.' };
+    if (this.state.tables.some((t) => String(t.name || '').trim().toLowerCase() === clean.toLowerCase())) {
+      return { ok: false, message: 'Is naam ka table pehle se mojood hai.' };
+    }
+    const table = { id: this.nextId('tables'), name: clean };
+    this._ensureColl('tables').push(table);
+    this._noteId('tables', table.id);
+    return { ok: true, table: { id: table.id, name: table.name } };
+  },
+  // Rename a table — sirf naam badalta hai; id (aur us se juri
+  // sales/held orders) kabhi nahi badalta. Returns { ok, table }.
+  renameTable(id, name) {
+    const table = (this.state.tables || []).find((t) => String(t.id) === String(id));
+    if (!table) return { ok: false, message: 'Table nahi mila.' };
+    const clean = String(name == null ? '' : name).trim();
+    if (!clean) return { ok: false, message: 'Table ka naam khaali nahi ho sakta.' };
+    if (clean.length > 60) return { ok: false, message: 'Table ka naam 60 characters se zyada nahi ho sakta.' };
+    if ((this.state.tables || []).some((t) => String(t.id) !== String(table.id) &&
+      String(t.name || '').trim().toLowerCase() === clean.toLowerCase())) {
+      return { ok: false, message: 'Is naam ka table pehle se mojood hai.' };
+    }
+    table.name = clean;
+    return { ok: true, table: { id: table.id, name: table.name } };
+  },
+  // Delete a table. REFUSED jab tak us table par aik active held
+  // dine-in order hai (pehle order complete/delete karein). Purani
+  // sales apna tableNo rakhte hain — un par koi asar nahi.
+  // Returns { ok, table } ya { ok: false, message }.
+  deleteTable(id) {
+    const table = (this.state.tables || []).find((t) => String(t.id) === String(id));
+    if (!table) return { ok: false, message: 'Table nahi mila.' };
+    const busy = this.heldOrderForTable(table.id);
+    if (busy) {
+      return { ok: false, message: 'Ye table delete nahi ho sakta — is par aik order abhi hold hai. Pehle us order ko complete ya delete karein, phir table delete karein.' };
+    }
+    this.state.tables = (this.state.tables || []).filter((t) => String(t.id) !== String(table.id));
+    return { ok: true, table: { id: table.id, name: table.name } };
   },
 
   /* ================= v2.1.0 — khata ================= */
@@ -3048,6 +3316,7 @@ const DB = {
       const id = this.nextId('products');
       const item = {
         id, name: name.slice(0, 120), price, purchasePrice: null, costPrice: null,
+        foodCost: null,
         category: category.slice(0, 60), type: 'finished', unit,
         sku, barcode: null, lowThreshold: null, status: 'active', image: null,
         expiryTracked: false, stock: 0,
@@ -3097,15 +3366,18 @@ const DB = {
   },
   // Bulk product import (web importProducts P2-11, desktop par
   // add/update): rows = [{id?, name, category?, type?, unit?,
-  // price?, purchasePrice?, sku?}] ya CSV text string. Match: id
+  // price?, purchasePrice?, foodCost?, sku?}] ya CSV text string.
+  // CSV header 'Food Cost' bhi pehchana jata hai. Match: id
   // diya ho aur maujood ho to us row ko update; warna naam
   // (case-insensitive) se match ho to update; warna naya item add
   // (stock 0). UPDATE sirf wahi fields badalta hai jo row mein
-  // diye gaye hon — price/purchasePrice null/khaali ho to purani
-  // price waisi hi rehti hai (koi price kabhi invent nahi hoti,
-  // null null hi rehta hai). SKU kisi AUR item se takraye to wo row
-  // skip hoti hai (reason ke saath). Returns {ok:true, added,
-  // updated, skipped:[{row, name, reason}]}.
+  // diye gaye hon — price/purchasePrice/foodCost null/khaali ho to
+  // purani price waisi hi rehti hai (koi price kabhi invent nahi
+  // hoti, null null hi rehta hai). SKU kisi AUR item se takraye to
+  // wo row skip hoti hai (reason ke saath). Returns {ok:true,
+  // added, updated, skipped:[{row, name, reason}]}. v2.3.0 (X1):
+  // importProductsXLSX wahi rules pehle se parhe hue rows par
+  // lagata hai (shared _importProductRows).
   importProductsCSV(rows) {
     let list = rows;
     if (typeof rows === 'string') {
@@ -3121,21 +3393,49 @@ const DB = {
         else if (n === 'unit') headerIdx.set('unit', i);
         else if (n === 'price' || n === 'saleprice') headerIdx.set('price', i);
         else if (n === 'purchaseprice' || n === 'cost' || n === 'costprice' || n === 'purchase') headerIdx.set('purchasePrice', i);
+        else if (n === 'foodcost' || n === 'food') headerIdx.set('foodCost', i);
         else if (n === 'sku') headerIdx.set('sku', i);
       });
       const hasHeader = headerIdx.has('name');
       const col = (key, fallback) => hasHeader ? (headerIdx.has(key) ? headerIdx.get(key) : -1) : fallback;
       const cols = { name: col('name', 0), category: col('category', 1), type: col('type', 2),
-        unit: col('unit', 3), price: col('price', 4), purchasePrice: col('purchasePrice', 5), sku: col('sku', 6) };
+        unit: col('unit', 3), price: col('price', 4), purchasePrice: col('purchasePrice', 5), sku: col('sku', 6),
+        foodCost: col('foodCost', -1) };
       const dataRows = hasHeader ? grid.slice(1) : grid;
       list = dataRows.map((r) => ({
         name: cols.name >= 0 ? r[cols.name] : '', category: cols.category >= 0 ? r[cols.category] : '',
         type: cols.type >= 0 ? r[cols.type] : '', unit: cols.unit >= 0 ? r[cols.unit] : '',
         price: cols.price >= 0 ? r[cols.price] : '', purchasePrice: cols.purchasePrice >= 0 ? r[cols.purchasePrice] : '',
+        foodCost: cols.foodCost >= 0 ? r[cols.foodCost] : '',
         sku: cols.sku >= 0 ? r[cols.sku] : ''
       }));
     }
     if (!Array.isArray(list)) return { ok: false, message: 'CSV rows ki list chahiye.', added: 0, updated: 0, skipped: [] };
+    const res = this._importProductRows(list);
+    return { ok: true, added: res.added, updated: res.updated, skipped: res.skipped };
+  },
+  // v2.3.0 (X1): .xlsx bulk product import — .xlsx bytes ka parse
+  // renderer karta hai (Worker D); yahan sirf pehle se parhe hue
+  // rows aate hain, importProductsCSV wali row shape mein
+  // {id?, name, category?, type?, unit?, price?, purchasePrice?,
+  // foodCost?, sku?}. Validation/dedupe bilkul wahi jo CSV ki hai
+  // (dekhein _importProductRows). Returns {ok:true, added, updated,
+  // skipped:[{row, name, reason}]} ya {ok:false, message}.
+  importProductsXLSX(rows) {
+    if (!Array.isArray(rows)) return { ok: false, message: 'XLSX rows ki list chahiye.', added: 0, updated: 0, skipped: [] };
+    const res = this._importProductRows(rows);
+    return { ok: true, added: res.added, updated: res.updated, skipped: res.skipped };
+  },
+  // Shared row engine for importProductsCSV + importProductsXLSX:
+  // match id se pehle (id match ko naam ki zaroorat nahi), warna
+  // naam se (case-insensitive). UPDATE sirf wahi fields badalta hai
+  // jo row mein diye gaye hon — price/purchasePrice/foodCost
+  // null/khaali ho to purani value waisi hi rehti hai (koi price
+  // kabhi invent nahi hoti, null null hi rehta hai). SKU kisi AUR
+  // item se takraye to wo row skip hoti hai (reason ke saath).
+  // Naye items: stock 0, purchasePrice/foodCost null jab tak row na
+  // de. Returns {added, updated, skipped}.
+  _importProductRows(list) {
     let added = 0, updated = 0;
     const skipped = [];
     const numOrNull = (v) => {
@@ -3167,6 +3467,7 @@ const DB = {
       }
       const price = numOrNull(it.price);
       const purchasePrice = numOrNull(it.purchasePrice);
+      const foodCost = numOrNull(it.foodCost);
       if (target) {
         // UPDATE: sirf diye gaye fields; price null/khaali = purani
         // price waisi hi (kabhi overwrite nahi hoti).
@@ -3175,6 +3476,7 @@ const DB = {
         if (it.unit != null && String(it.unit).trim() !== '') target.unit = String(it.unit).trim().slice(0, 30);
         if (price != null) target.price = price;
         if (purchasePrice != null) target.purchasePrice = purchasePrice;
+        if (foodCost != null) target.foodCost = foodCost;
         if (sku != null) target.sku = sku;
         updated += 1;
         return;
@@ -3185,6 +3487,7 @@ const DB = {
         id, name: name.slice(0, 120),
         price,
         purchasePrice,
+        foodCost,
         costPrice: null,
         category: (it.category != null && String(it.category).trim() !== '') ? String(it.category).trim().slice(0, 60) : 'Other Items',
         type,
@@ -3199,7 +3502,7 @@ const DB = {
       added += 1;
     });
     if (added > 0) this.buildIndexes();
-    return { ok: true, added, updated, skipped };
+    return { added, updated, skipped };
   },
 
   /* ================= v2.2.0 — inventory dashboard (I5) ================= */
@@ -3349,10 +3652,25 @@ const DB = {
     const NEW_TABLES = ['sales', 'saleLines', 'heldOrders', 'khataCustomers', 'khataPayments',
       'shifts', 'staff', 'staffAttendance', 'shiftExpenses', 'deletedSales',
       'batches', 'wastage', 'expenses', 'recipes',
-      'dealComponents', 'expenseCategories'];
+      'dealComponents', 'expenseCategories', 'tables'];
     NEW_TABLES.forEach((t) => { if (!Array.isArray(this.state[t])) this.state[t] = []; });
+    // v2.3.0: purani backup mein naye fields na hon to fill karein
+    // (tables khaali [] rehta hai — listTables() mangne par
+    // defaults se bhar deta hai; settings keys + row fields yahan).
+    (this.state.products || []).forEach((p) => { if (p.foodCost === undefined) p.foodCost = null; });
+    (this.state.sales || []).forEach((s) => {
+      if (s.waiterName === undefined) s.waiterName = null;
+      if (s.riderName === undefined) s.riderName = null;
+    });
+    (this.state.heldOrders || []).forEach((h) => {
+      if (h.waiterName === undefined) h.waiterName = null;
+      if (h.riderName === undefined) h.riderName = null;
+    });
     if (!this.state.settings) this.state.settings = {};
     const s = this.state.settings;
+    if (s.confirmationBill == null) s.confirmationBill = true;
+    if (s.phone2 == null) s.phone2 = '';
+    if (s.v230Migrated == null) s.v230Migrated = true;
     if (s.managerCanSeeCost == null) s.managerCanSeeCost = false;
     if (s.posServiceCharge == null) s.posServiceCharge = { type: 'flat', value: 0 };
     if (s.posBillCopies == null) s.posBillCopies = 1;

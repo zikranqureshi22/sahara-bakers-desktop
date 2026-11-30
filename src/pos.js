@@ -58,7 +58,11 @@ function fmtTime(iso) {
 var P = {
   orderType: 'takeaway',   // UI pick: takeaway | dine_in | delivery | roadside
   tableNo: null,           // 1-9 for dine_in
-  cart: [],                // [{productId, qty}]
+  cart: [],                // [{key, productId, qty, unitPrice?}] — unitPrice
+                          // sirf tab hota hai jab rate edit kiya gaya ho (P3-4);
+                          // warna item ki current price lagti hai.
+  waiterName: null,        // v2.3.0 P3-3: dine-in waiter ka naam (staff, login nahi)
+  riderName: null,         // v2.3.0 P3-3: delivery / road-side rider ka naam
   discount: 0,             // flat Rs discount (discountType 'flat')
   discountType: 'flat',    // v2.2.0 Q3: 'flat' (Rs) | 'percent' (% of subtotal)
   discountPercent: 0,      // 0-100, only when discountType === 'percent'
@@ -132,11 +136,31 @@ function serviceChargeLabel() {
   if (sc.type === 'percent') return 'Service Charge (' + (Number(sc.value) || 0) + '%)';
   return 'Service Charge (flat)';
 }
+/* v2.3.0 P3-4 — line ki asal price: edited unitPrice ho to wahi,
+ * warna item ki current price. */
+function lineUnitPrice(ln) {
+  const p = productById(ln.productId);
+  if (ln.unitPrice != null) return Number(ln.unitPrice) || 0;
+  return p && p.price != null ? Number(p.price) || 0 : 0;
+}
+function lineIsEdited(ln) {
+  const p = productById(ln.productId);
+  if (ln.unitPrice == null) return false;
+  if (!p || p.price == null) return true;
+  return Number(ln.unitPrice) !== Number(p.price);
+}
+/* Cart line ki key — aik hi item ki do lines (alag edited price)
+ * alag rehti hain (X2 merge se resume par aisa ho sakta hai). */
+var cartKeySeq = 0;
+function newCartLine(productId, qty, unitPrice) {
+  const ln = { key: 'c' + (++cartKeySeq) + '_' + Date.now().toString(36), productId: productId, qty: qty };
+  if (unitPrice != null) ln.unitPrice = unitPrice;
+  return ln;
+}
 function cartTotals() {
   let subtotal = 0;
   P.cart.forEach((ln) => {
-    const p = productById(ln.productId);
-    if (p && p.price != null) subtotal += (Number(p.price) || 0) * (Number(ln.qty) || 0);
+    subtotal += lineUnitPrice(ln) * (Number(ln.qty) || 0);
   });
   // v2.2.0 Q3 (% discount, web P2-13 / freeze §4.6): 'percent' par
   // discount = Math.round(subtotal × % / 100) — % 0-100 ke darmiyan
@@ -181,6 +205,26 @@ function cashierName() {
   return window.App.user ? window.App.user.name : '';
 }
 
+/* ---------- v2.3.0 P3-3: waiter / rider pickers ----------
+ * Staff sirf naam hain (login nahi) — active staff, pehle wali role
+ * pehle, phir baqi, har group mein naam ke hisaab se. Dine-in par
+ * waiter, Online Delivery / Road Side par rider. */
+function activeStaff() {
+  return (S().staff || []).filter((s) => s.active !== 0 && s.active !== false && s.name);
+}
+function staffOptionsRoleFirst(roleFirst) {
+  const byName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''));
+  const list = activeStaff();
+  const first = list.filter((s) => s.role === roleFirst).sort(byName);
+  const rest = list.filter((s) => s.role !== roleFirst).sort(byName);
+  return first.concat(rest).map((s) => ({ id: s.id, name: s.name, role: s.role }));
+}
+function confirmationBillOn() {
+  // Default ON — key missing ho to bhi ON (pos-settings.js jaisa).
+  const st = S().settings || {};
+  return st.confirmationBill !== false;
+}
+
 /* ---------- KOT hooks (Worker D — kot.js) ----------
  * Guarded with typeof checks: the buttons work (with a plain
  * notice) even before kot.js is loaded/wired. */
@@ -209,16 +253,29 @@ function addToCart(productId) {
   const p = productById(productId);
   if (!p) return;
   if (p.price == null) { notify('Issue — "' + p.name + '" ka rate nahi hai — pehle is ki price set karein', 'error'); return; }
-  const line = P.cart.find((l) => String(l.productId) === String(productId));
+  // Unedited line mein milayein (edited-price wali line alag rehti hai).
+  const line = P.cart.find((l) => String(l.productId) === String(productId) && l.unitPrice == null);
   if (line) line.qty += 1;
-  else P.cart.push({ productId: p.id, qty: 1 });
+  else P.cart.push(newCartLine(p.id, 1));
   drawCart();
 }
-function setQty(productId, qty) {
-  const line = P.cart.find((l) => String(l.productId) === String(productId));
+function setQty(productId, qty, unitPrice) {
+  const line = P.cart.find((l) => String(l.productId) === String(productId) &&
+    (unitPrice == null ? l.unitPrice == null : Number(l.unitPrice) === Number(unitPrice)));
   if (!line) return;
   line.qty = Math.max(0, Number(qty) || 0);
   if (line.qty === 0) P.cart = P.cart.filter((l) => l !== line);
+  drawCart();
+}
+function setQtyByKey(key, qty) {
+  const line = P.cart.find((l) => l.key === key);
+  if (!line) return;
+  line.qty = Math.max(0, Number(qty) || 0);
+  if (line.qty === 0) P.cart = P.cart.filter((l) => l !== line);
+  drawCart();
+}
+function removeCartLine(key) {
+  P.cart = P.cart.filter((l) => l.key !== key);
   drawCart();
 }
 function clearCart(keepType) {
@@ -230,6 +287,8 @@ function clearCart(keepType) {
   P.dlvName = '';
   P.delivery = 0;
   P.note = '';
+  P.waiterName = null;
+  P.riderName = null;
   if (!keepType) { P.orderType = 'takeaway'; P.tableNo = null; }
   drawCart();
   drawTypes();
@@ -262,9 +321,9 @@ function addQtyToCart(productId, qty) {
   if (p.price == null) { notify('Issue — "' + p.name + '" ka rate nahi hai — pehle is ki price set karein', 'error'); return; }
   const n = Math.max(0, Math.floor(Number(qty) || 0));
   if (n === 0) { setQty(productId, 0); return; }
-  const line = P.cart.find((l) => String(l.productId) === String(productId));
+  const line = P.cart.find((l) => String(l.productId) === String(productId) && l.unitPrice == null);
   if (line) line.qty = n;
-  else P.cart.push({ productId: p.id, qty: n });
+  else P.cart.push(newCartLine(p.id, n));
   drawCart();
 }
 function closeQtyDialog() {
@@ -306,6 +365,146 @@ function openQtyDialog(p) {
   });
   input.focus();
   input.select();
+}
+
+/* ---------- v2.3.0 P3-4: runtime price edit ----------
+ * Cart line ki price par tap karein to ye dialog khulta hai — nayi
+ * Rs price SIRF is sale ke liye (line.unitPrice). Item ki master
+ * price KABHI nahi badalti. Nayi price master ke barabar ho to edit
+ * khatam (marker hat jata hai). Negative / ghalat rate par Roman
+ * Urdu inline error — dialog band nahi hota. */
+function openPriceDialog(ln) {
+  const p = productById(ln.productId);
+  if (!p) return;
+  const old = document.getElementById('pos-price-overlay');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+  const cur = lineUnitPrice(ln);
+  const overlay = el('<div class="confirm-overlay" id="pos-price-overlay"><div class="confirm-box"><h3>Rate Badlein — ' + esc(p.name) + '</h3><p class="muted">Naya rate sirf is sale ke liye hoga — item ki asal price nahi badlegi. (Asal rate: ' + moneyOrDash(p.price) + ')</p><input class="input" id="pos-price-input" type="number" min="0" step="any" value="' + cur + '"><p class="pos-dialog-err" id="pos-price-err"></p><div class="confirm-actions"><button type="button" class="btn" id="pos-price-cancel">Cancel</button><button type="button" class="btn btn-primary" id="pos-price-save">Save</button></div></div></div>');
+  document.body.appendChild(overlay);
+  const input = overlay.querySelector('#pos-price-input');
+  const errEl = overlay.querySelector('#pos-price-err');
+  const close = function () { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+  overlay.querySelector('#pos-price-cancel').addEventListener('click', close);
+  overlay.querySelector('#pos-price-save').addEventListener('click', function () {
+    const raw = String(input.value || '').trim();
+    const n = Number(raw);
+    if (raw === '' || !Number.isFinite(n) || n < 0) {
+      errEl.textContent = 'Durust rate likhein — 0 ya is se zyada (masalan 550). Negative rate nahi chalega.';
+      return;
+    }
+    if (p.price != null && n === Number(p.price)) delete ln.unitPrice;
+    else ln.unitPrice = n;
+    close();
+    drawCart();
+  });
+  input.focus();
+  input.select();
+}
+
+/* ---------- v2.3.0 P3-6: swipe-to-remove (cart lines) ----------
+ * Touch drag YA mouse drag — line ko left khenchne par wo slide
+ * hoti hai aur peeche "Hataein" hint dikhta hai; threshold (80px)
+ * se zyada khench kar chhor dein to line hat jati hai, warna wapas
+ * aa jati hai. +/- aur × buttons bilkul waisi hi rehte hain. */
+var swipeState = null;      // {key, startX, dx, moved}
+var swipeSuppressClick = false;
+function attachSwipeToRemove(swipeWrap, innerRow, key) {
+  if (!swipeWrap || !innerRow) return;
+  swipeWrap.addEventListener('pointerdown', function (e) {
+    if (e.button != null && e.button !== 0) return;
+    // v2.3.0 (Worker F, Launch 7 se pakda gaya bug): pointerdown kisi
+    // button/input par ho (price, +/-, ×) to swipe tracking shuru hi
+    // na karein — warna setPointerCapture click ko wrap par le jata
+    // hai aur button ka click handler kabhi nahi chalta (real mouse
+    // click se price dialog khulta hi nahi tha; el.click() se khulta
+    // tha). Row ki khaali jagah se drag ab bhi swipe karta hai.
+    if (e.target && e.target.closest && e.target.closest('button, input, select, textarea, a')) return;
+    swipeState = { key: key, startX: e.clientX, dx: 0, moved: false };
+    // Drag row se bahar khatam ho to bhi pointerup yahin aaye.
+    try { if (e.pointerId != null) swipeWrap.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  });
+  swipeWrap.addEventListener('pointermove', function (e) {
+    if (!swipeState || swipeState.key !== key) return;
+    const dx = e.clientX - swipeState.startX;
+    if (dx < 0) {
+      if (Math.abs(dx) > 10) swipeState.moved = true;
+      swipeState.dx = dx;
+      innerRow.style.transform = 'translateX(' + dx + 'px)';
+      swipeWrap.classList.toggle('swiping', Math.abs(dx) > 10);
+    } else if (swipeState.moved) {
+      swipeState.dx = 0;
+      innerRow.style.transform = '';
+      swipeWrap.classList.remove('swiping');
+    }
+  });
+  function swipeEnd() {
+    if (!swipeState || swipeState.key !== key) return;
+    const dx = swipeState.dx;
+    const wasSwipe = swipeState.moved;
+    swipeState = null;
+    innerRow.style.transform = '';
+    swipeWrap.classList.remove('swiping');
+    if (wasSwipe && dx <= -80) {
+      swipeSuppressClick = true;
+      setTimeout(function () { swipeSuppressClick = false; }, 300);
+      removeCartLine(key);
+    }
+  }
+  swipeWrap.addEventListener('pointerup', swipeEnd);
+  swipeWrap.addEventListener('pointercancel', swipeEnd);
+  swipeWrap.addEventListener('pointerleave', function () {
+    if (swipeState && swipeState.key === key && !swipeState.moved) swipeState = null;
+  });
+  // Swipe ke baad aane wala click usi drag ka hissa hai — use rokein
+  // taake +/- ya × ghalti se na dab jaye.
+  swipeWrap.addEventListener('click', function (e) {
+    if (swipeSuppressClick) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
+}
+
+/* ---------- v2.3.0 P3-1: confirmation bill ----------
+ * Sale mukammal hone se pehle poora bill preview (lines, subtotal,
+ * discount, delivery, service, total, payment, waiter/rider).
+ * Confirm = sale waisi hi mukammal hoti hai jaisi aaj hoti hai;
+ * Back = overlay band, cart bilkul waisa hi rehta hai. */
+function openConfirmBill() {
+  const old = document.getElementById('pos-confirm-overlay');
+  if (old && old.parentNode) old.parentNode.removeChild(old);
+  const t = cartTotals();
+  const typeLabel = P.orderType === 'dine_in' ? 'Dine-in' + (P.tableNo != null ? ' — Table ' + P.tableNo : '')
+    : P.orderType === 'delivery' ? 'Online Delivery'
+    : P.orderType === 'roadside' ? 'Road Side' : 'Take Away';
+  const rows = P.cart.map((ln) => {
+    const p = productById(ln.productId);
+    if (!p) return '';
+    const up = lineUnitPrice(ln);
+    return '<tr><td>' + esc(p.name) + (lineIsEdited(ln) ? ' <span class="pos-edited-tag">(rate badla gaya)</span>' : '') + '</td><td>' + ln.qty + ' × ' + money(up) + '</td><td class="r-right">' + money(up * (Number(ln.qty) || 0)) + '</td></tr>';
+  }).join('');
+  const personLine = P.orderType === 'dine_in' && P.waiterName
+    ? '<div>Waiter: <b>' + esc(P.waiterName) + '</b></div>'
+    : isDeliveryType() && P.riderName
+    ? '<div>Rider: <b>' + esc(P.riderName) + '</b></div>' : '';
+  const overlay = el('<div class="confirm-overlay" id="pos-confirm-overlay"><div class="confirm-box pos-confirm-box"><h3>Bill Confirm Karein</h3>' +
+    '<p class="muted">Order: <b>' + esc(typeLabel) + '</b> · ' + esc(locName()) + '</p>' + personLine +
+    '<div class="table-wrap"><table><thead><tr><th>Item</th><th>Qty × Rate</th><th class="r-right">Total</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    '<div class="table-wrap"><table><tbody>' +
+    '<tr><td>Subtotal</td><td class="r-right">' + money(t.subtotal) + '</td></tr>' +
+    '<tr><td>Discount</td><td class="r-right">− ' + money(t.discount) + '</td></tr>' +
+    '<tr><td>Delivery</td><td class="r-right">' + money(t.delivery) + '</td></tr>' +
+    '<tr><td>' + esc(serviceChargeLabel()) + '</td><td class="r-right">' + money(t.service) + '</td></tr>' +
+    '<tr><td><b>TOTAL</b></td><td class="r-right"><b>' + money(t.total) + '</b></td></tr>' +
+    '<tr><td>Payment</td><td class="r-right"><b>' + esc(P.payment) + '</b></td></tr>' +
+    '</tbody></table></div>' +
+    '<div class="confirm-actions"><button type="button" class="btn" id="pos-confirm-back">Wapas (Back)</button><button type="button" class="btn btn-primary" id="pos-confirm-ok">Confirm — Sale Mukammal Karein</button></div></div></div>');
+  document.body.appendChild(overlay);
+  overlay.querySelector('#pos-confirm-back').addEventListener('click', function () {
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+  });
+  overlay.querySelector('#pos-confirm-ok').addEventListener('click', function () {
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    doCompleteSale();
+  });
 }
 
 /* ---------- v2.2.0 P2-6: incremental KOT numbering ---------- */
@@ -400,7 +599,7 @@ function drawShift() {
 
 var ORDER_TYPES = [
   { id: 'takeaway', label: 'Take Away', sub: 'Le jane wala' },
-  { id: 'dine_in', label: 'Dine-in', sub: 'Table 1–9' },
+  { id: 'dine_in', label: 'Dine-in', sub: 'Tables' },
   { id: 'delivery', label: 'Online Delivery', sub: 'Delivery' },
   { id: 'roadside', label: 'Road Side', sub: 'Road side' },
 ];
@@ -428,9 +627,18 @@ function drawTypes() {
   host.appendChild(row);
 }
 
-/* Dine-in table picker 1-9. Busy = an active held dine-in order
- * sits on the table (DB.tableStatus) — busy table par click karne
- * se us ka held order resume hota hai. */
+/* Dine-in table picker — DB.listTables() se (v2.3.0 P3-2, Worker F).
+ * Busy = an active held dine-in order sits on the table
+ * (DB.tableStatus) — busy table par click karne se us ka held order
+ * resume hota hai. Cart mein pehle se items hon to resumeHeld pehle
+ * maujooda confirm dialog se poochta hai (X2 — doosri busy table ka
+ * order cart ko khamoshi se overwrite nahi karta). Renamed/added
+ * tables yahin se dikhte hain; max 15 (DB.MAX_TABLES).
+ * WIRING (Worker F decision): "Tables Manage karein" button tables.js
+ * khud MutationObserver se lagata hai (pos.js se koi button nahi) —
+ * drawTables() har render par #pos-tables ka innerHTML dobara banata
+ * hai, is liye load-time append mit jata; observer hi sahi jagah hai
+ * aur data-tm-manage guard se duplicate kabhi nahi banta. */
 function drawTables() {
   const host = containerEl && containerEl.querySelector('#pos-tables');
   if (!host) return;
@@ -438,17 +646,22 @@ function drawTables() {
   if (P.orderType !== 'dine_in') return;
   const wrap = el('<div class="pos-tables"><h3>Table chunein</h3><div class="pos-table-grid"></div></div>');
   const grid = wrap.querySelector('.pos-table-grid');
-  for (let t = 1; t <= 9; t++) {
+  let tables = [];
+  try { tables = (DB.listTables ? DB.listTables() : []) || []; } catch (e) { tables = []; }
+  if (tables.length === 0) tables = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ id: n, name: 'Table ' + n }));
+  tables.forEach((t) => {
+    const id = t.id;
+    const name = t.name || ('Table ' + id);
     let st = { busy: false, since: null, heldOrderId: null };
-    try { if (DB.tableStatus) st = DB.tableStatus(t); } catch (e) { /* table free */ }
-    const b = el('<button type="button" class="pos-table-btn' + (P.tableNo === t ? ' active' : '') + (st.busy ? ' busy' : '') + '">Table ' + t + (st.busy ? '<span>Busy · ' + esc(fmtTime(st.since)) + '</span>' : '<span>Khali</span>') + '</button>');
+    try { if (DB.tableStatus) st = DB.tableStatus(id); } catch (e) { /* table free */ }
+    const b = el('<button type="button" class="pos-table-btn' + (P.tableNo === id ? ' active' : '') + (st.busy ? ' busy' : '') + '">' + esc(name) + (st.busy ? '<span>Busy · ' + esc(fmtTime(st.since)) + '</span>' : '<span>Khali</span>') + '</button>');
     b.addEventListener('click', () => {
       if (st.busy && st.heldOrderId != null) { resumeHeld(st.heldOrderId); return; }
-      P.tableNo = t;
+      P.tableNo = id;
       drawTables(); drawCart();
     });
     grid.appendChild(b);
-  }
+  });
   host.appendChild(wrap);
 }
 
@@ -551,6 +764,28 @@ function drawCart() {
   cashRow.appendChild(cashSel);
   card.appendChild(cashRow);
 
+  // v2.3.0 P3-3: waiter / rider picker — dine-in par waiter
+  // (Waiter role pehle), delivery / road-side par rider (Rider role
+  // pehle). Khali = koi naam nahi (null). Naam bill/KOT par chhapta
+  // hai; staff login nahi hain.
+  if (P.orderType === 'dine_in' || isDeliveryType()) {
+    const isWaiter = P.orderType === 'dine_in';
+    const opts = staffOptionsRoleFirst(isWaiter ? 'Waiter' : 'Rider');
+    const cur = isWaiter ? P.waiterName : P.riderName;
+    const prRow = el('<div class="pos-cashier"></div>');
+    prRow.appendChild(el('<label>' + (isWaiter ? 'Waiter' : 'Rider') + '</label>'));
+    const prSel = el('<select class="input" id="pos-person">' +
+      '<option value="">— ' + (isWaiter ? 'Waiter' : 'Rider') + ' chunein (optional) —</option>' +
+      opts.map((o) => '<option value="' + esc(o.name) + '"' + (cur != null && String(cur) === String(o.name) ? ' selected' : '') + '>' + esc(o.name) + ' (' + esc(o.role || '') + ')</option>').join('') +
+      '</select>');
+    prSel.addEventListener('change', () => {
+      const v = prSel.value ? prSel.value : null;
+      if (isWaiter) P.waiterName = v; else P.riderName = v;
+    });
+    prRow.appendChild(prSel);
+    card.appendChild(prRow);
+  }
+
   // Order summary line.
   const typeLabel = P.orderType === 'dine_in' ? 'Dine-in' + (P.tableNo != null ? ' — Table ' + P.tableNo : ' — table chunein')
     : P.orderType === 'delivery' ? 'Online Delivery'
@@ -573,17 +808,26 @@ function drawCart() {
   P.cart.forEach((ln) => {
     const p = productById(ln.productId);
     if (!p) return;
-    const row = el('<div class="pos-line"></div>');
-    row.appendChild(el('<span class="pos-line-name">' + esc(p.name) + '<br><small>' + money(p.price) + ' × ' + ln.qty + ' = <b>' + money((Number(p.price) || 0) * ln.qty) + '</b></small></span>'));
+    const up = lineUnitPrice(ln);
+    const edited = lineIsEdited(ln);
+    // P3-6: swipe wrapper — peeche "Hataein" hint, aage line.
+    const swipeWrap = el('<div class="pos-line-swipe"><div class="pos-line-swipe-hint">Hataein — chhor dein to line hat jayegi ×</div></div>');
+    const row = el('<div class="pos-line' + (edited ? ' pos-line-edited' : '') + '"></div>');
+    row.appendChild(el('<span class="pos-line-name">' + esc(p.name) + '<br><small>' + money(up) + ' × ' + ln.qty + ' = <b>' + money(up * ln.qty) + '</b>' + (edited ? ' <span class="pos-edited-tag">(rate badla gaya)</span>' : '') + '</small></span>'));
+    // P3-4: price par tap karein to rate-edit dialog khulta hai.
+    const priceBtn = el('<button type="button" class="btn btn-sm pos-price-btn" title="Rate badlein">' + money(up) + '</button>');
+    priceBtn.addEventListener('click', () => openPriceDialog(ln));
     const minus = el('<button type="button" class="btn btn-sm pos-qty-btn">−</button>');
-    minus.addEventListener('click', () => setQty(p.id, ln.qty - 1));
+    minus.addEventListener('click', () => setQtyByKey(ln.key, ln.qty - 1));
     const qty = el('<span class="pos-qty">' + ln.qty + '</span>');
     const plus = el('<button type="button" class="btn btn-sm pos-qty-btn">+</button>');
-    plus.addEventListener('click', () => setQty(p.id, ln.qty + 1));
+    plus.addEventListener('click', () => setQtyByKey(ln.key, ln.qty + 1));
     const rm = el('<button type="button" class="btn btn-sm">×</button>');
-    rm.addEventListener('click', () => setQty(p.id, 0));
-    row.appendChild(minus); row.appendChild(qty); row.appendChild(plus); row.appendChild(rm);
-    linesHost.appendChild(row);
+    rm.addEventListener('click', () => setQtyByKey(ln.key, 0));
+    row.appendChild(priceBtn); row.appendChild(minus); row.appendChild(qty); row.appendChild(plus); row.appendChild(rm);
+    swipeWrap.appendChild(row);
+    attachSwipeToRemove(swipeWrap, row, ln.key);
+    linesHost.appendChild(swipeWrap);
   });
   card.appendChild(linesHost);
 
@@ -777,7 +1021,19 @@ function khataPickerEl() {
 }
 
 /* ---------- complete sale ---------- */
+/* P3-1: confirmationBill ON (default) ho to pehle confirmation bill
+ * dikhao — Confirm par doCompleteSale(), Back par cart waisa hi. OFF
+ * ho to sale foran waisi hi mukammal hoti hai jaisi aaj hoti hai. */
 function completeSale() {
+  const shift = openShift();
+  if (!shift) { notify('Issue — Pehle shift start karein — bina shift ke sale nahi ho sakti.', 'error'); return; }
+  if (P.cart.length === 0) { notify('Issue — Pehle cart mein kam az kam aik item add karein.', 'error'); return; }
+  if (P.orderType === 'dine_in' && P.tableNo == null) { notify('Issue — Dine-in ke liye pehle table chunein.', 'error'); return; }
+  if (P.payment === 'Khata' && P.khataCustomerId == null) { notify('Issue — Khata sale ke liye pehle customer chunein.', 'error'); return; }
+  if (confirmationBillOn()) { openConfirmBill(); return; }
+  doCompleteSale();
+}
+function doCompleteSale() {
   const shift = openShift();
   if (!shift) { notify('Issue — Pehle shift start karein — bina shift ke sale nahi ho sakti.', 'error'); return; }
   if (P.cart.length === 0) { notify('Issue — Pehle cart mein kam az kam aik item add karein.', 'error'); return; }
@@ -788,7 +1044,15 @@ function completeSale() {
   // after a rejection gets a new ref; a double-click with the same
   // ref returns the original sale, never a second stock cut.
   const res = DB.createSale({
-    lines: P.cart.map((ln) => ({ productId: ln.productId, qty: ln.qty })),
+    lines: P.cart.map((ln) => {
+      const o = { productId: ln.productId, qty: ln.qty };
+      // P3-4: edited price sirf is sale ke liye jata hai (DB stamp
+      // karta hai); unedited line par master price lagti hai.
+      if (ln.unitPrice != null) o.unitPrice = ln.unitPrice;
+      return o;
+    }),
+    waiterName: P.orderType === 'dine_in' ? P.waiterName : null,   // v2.3.0 P3-3
+    riderName: isDeliveryType() ? P.riderName : null,               // v2.3.0 P3-3
     orderType: dbOrderType(),
     tableNo: P.orderType === 'dine_in' ? P.tableNo : null,
     branchId: locBranchId(),
@@ -838,6 +1102,7 @@ function completeSale() {
   P.cart = []; P.discount = 0; P.discountPercent = 0; P.saveKotNoPrint = false;
   P.dlvPhone = ''; P.dlvName = '';
   P.delivery = 0; P.note = ''; P.tableNo = null;
+  P.waiterName = null; P.riderName = null;
   P.khataCustomerId = null;
   drawShift(); drawTypes(); drawTables(); drawCart(); drawHeld(); drawGrid();
   // Show the bill at once (sale object from createSale — no fetch).
@@ -855,14 +1120,23 @@ function holdCurrentCart() {
     orderType: dbOrderType(),
     tableNo: P.orderType === 'dine_in' ? P.tableNo : null,
     branchId: locBranchId(),
-    lines: P.cart.map((ln) => ({ itemId: ln.productId, qty: ln.qty })),
+    lines: P.cart.map((ln) => {
+      const o = { itemId: ln.productId, qty: ln.qty };
+      if (ln.unitPrice != null) o.unitPrice = ln.unitPrice;   // v2.3.0 P3-4
+      return o;
+    }),
+    waiterName: P.orderType === 'dine_in' ? P.waiterName : null,   // v2.3.0 P3-3
+    riderName: isDeliveryType() ? P.riderName : null,               // v2.3.0 P3-3
     saveKotNoPrint: P.saveKotNoPrint,   // v2.2.0 P2-2
     note: orderNote(),
     recordedBy: window.App.user ? window.App.user.name : ''
   });
   if (!res.ok) { notify('Issue — ' + (res.message || 'Hold nahi ho saka'), 'error'); return; }
   window.App.save();
-  notify('Ho Gaya ✓ — Order hold ho gaya — baad mein Hold Orders se wapas laein', 'success');
+  // X2: dine-in table par pehle se held order tha to nayi lines usi
+  // mein merge hui hain — naya order nahi bana.
+  if (res.merged) notify('Ho Gaya ✓ — Table order mein merge ho gaya', 'success');
+  else notify('Ho Gaya ✓ — Order hold ho gaya — baad mein Hold Orders se wapas laein', 'success');
   clearCart(false);
   drawHeld();
 }
@@ -881,12 +1155,19 @@ function doResumeHeld(heldId) {
   if (!res.ok) { notify('Issue — ' + (res.message || 'Hold order nahi mila'), 'error'); return; }
   const cart = res.cart;
   // Resume uses CURRENT prices — an unpriced line cannot be sold.
+  // Edited-price wali line apni stored unitPrice ke sath wapas aati
+  // hai (P3-4); unedited line current price par chalti hai.
   const skipped = [];
   P.cart = [];
   (cart.lines || []).forEach((l) => {
     if (l.unitPrice == null) { skipped.push(l.name); return; }
-    P.cart.push({ productId: l.itemId, qty: l.quantity });
+    const p = productById(l.itemId);
+    const edited = p && p.price != null ? Number(l.unitPrice) !== Number(p.price) : true;
+    P.cart.push(newCartLine(l.itemId, l.quantity, edited ? Number(l.unitPrice) : null));
   });
+  // v2.3.0 P3-3: held order ka waiter/rider wapas.
+  P.waiterName = cart.waiterName != null ? cart.waiterName : null;
+  P.riderName = cart.riderName != null ? cart.riderName : null;
   P.orderType = cart.orderType === 'dine_in' ? 'dine_in' : (String(cart.note || '').indexOf('Road Side') !== -1 ? 'roadside' : (cart.orderType === 'delivery' ? 'delivery' : 'takeaway'));
   P.tableNo = cart.tableNo;
   P.note = String(cart.note || '').replace(/^Road Side( — )?/, '');

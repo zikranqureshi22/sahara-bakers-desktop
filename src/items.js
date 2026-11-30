@@ -21,6 +21,12 @@ function el(html) { return window.el(html); }
 // is screen par cost dikhayi hi nahi jati, sirf form gating ke
 // liye).
 function isOwner() { return !!(window.App.user && window.App.user.role === 'Owner'); }
+// v2.3.0 (P3-8, Worker F) — Food Cost gating: products.js jaisa
+// canSeeCost (Owner hamesha; Manager sirf jab cost toggle ON ho).
+function canSeeCost() {
+  if (DB.canSeeCost) return DB.canSeeCost(window.App.user);
+  return isOwner();
+}
 
 let currentType = 'raw';
 let currentQuery = '';
@@ -112,6 +118,10 @@ function renderItems(container) {
     // v2.1.0 — Purchase Price field sirf Owner ko dikhe. Non-Owner
     // ko form mein cost field milta hi nahi.
     const purchIn = isOwner() ? el('<input class="input" type="number" min="0" step="0.01" value="' + (prod.purchasePrice != null ? esc(prod.purchasePrice) : '') + '" placeholder="Purchase price (blank chhod sakte hain)">') : null;
+    // v2.3.0 (P3-8, Worker F) — Food Cost field: sirf canSeeCost()
+    // walon ko. Khaali = null (clear).
+    const fcShown = (DB.foodCostFor ? DB.foodCostFor(prod, window.App.user) : null);
+    const foodCostIn = canSeeCost() ? el('<input class="input" type="number" min="0" step="0.01" value="' + (fcShown != null ? esc(fcShown) : '') + '" placeholder="Food cost (Rs) — blank chhod sakte hain">') : null;
     const lowIn = el('<input class="input" type="number" min="0" step="1" value="' + (prod.lowThreshold != null ? esc(prod.lowThreshold) : '') + '" placeholder="Low stock limit (blank = default)">');
     const skuIn = el('<input class="input" type="text" value="' + esc(prod.sku || '') + '" placeholder="SKU (optional)">');
     const barcodeIn = el('<input class="input" type="text" value="' + esc(prod.barcode || '') + '" placeholder="Barcode (optional)">');
@@ -121,11 +131,14 @@ function renderItems(container) {
     form.appendChild(el('<label>Unit</label>')); form.appendChild(unitSel);
     form.appendChild(el('<label>Sale Price (Rs)</label>')); form.appendChild(priceIn);
     if (isOwner()) { form.appendChild(el('<label>Purchase Price (Rs)</label>')); form.appendChild(purchIn); }
+    // v2.3.0 (P3-8) — Food Cost field (canSeeCost walon ko hi).
+    if (canSeeCost()) { form.appendChild(el('<label>Food Cost (Rs)</label>')); form.appendChild(foodCostIn); }
     form.appendChild(el('<label>Low Stock Limit</label>')); form.appendChild(lowIn);
     form.appendChild(el('<label>SKU</label>')); form.appendChild(skuIn);
     form.appendChild(el('<label>Barcode</label>')); form.appendChild(barcodeIn);
     // v2.1.0 — Owner ke liye maujooda item edit karte waqt Cost
-    // Price ke ilawa SAB fields read-only/disabled hain.
+    // Price ke ilawa SAB fields read-only/disabled hain — Food Cost
+    // field is mein NAHI (products.js jaisa).
     if (isOwner() && !isNew) {
       [nameIn, typeSel, catIn, unitSel, priceIn, lowIn, skuIn, barcodeIn].forEach((inp) => { inp.disabled = true; });
     }
@@ -146,6 +159,17 @@ function renderItems(container) {
       // badalti hai; Manager ki edit central DB.updateItem se save
       // hoti hai (jo purchasePrice/costPrice patch se khud drop
       // karta hai).
+      // v2.3.0 (P3-8): food cost — khaali = null (clear); number 0
+      // ya zyada chahiye; negative mana hai. Field chhupa ho to
+      // foodCost chhua hi nahi jata.
+      let foodCostVal;
+      if (foodCostIn) {
+        if (foodCostIn.value.trim() === '') foodCostVal = null;
+        else {
+          foodCostVal = Number(foodCostIn.value);
+          if (!isFinite(foodCostVal) || foodCostVal < 0) { notify('Issue — Food cost 0 ya zyada honi chahiye (ya khaali chhod dein)', 'error'); return; }
+        }
+      }
       const rec = {
         name, type: typeSel.value, category: catIn.value.trim(),
         unit: unitSel.value,
@@ -154,12 +178,13 @@ function renderItems(container) {
         sku: skuIn.value.trim() || null,
         barcode: barcodeIn.value.trim() || null,
       };
+      if (foodCostIn) rec.foodCost = foodCostVal;
       if (isNew) {
         if (DB.checkUniqueness) {
           const chk = DB.checkUniqueness('products', rec, null);
           if (!chk.ok) { notify('Issue — ' + chk.message, 'error'); return; }
         }
-        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
+        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, foodCost: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
         S().products.push(np);
         if (isOwner() && purchIn && purchIn.value !== '') {
           const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(np.id, Number(purchIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
@@ -174,12 +199,19 @@ function renderItems(container) {
         // disabled hain, is liye yahan sirf cost save hoti hai.
         const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(prod.id, purchIn.value === '' ? null : Number(purchIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
         if (!cRes.ok) { notify('Issue — ' + (cRes.message || 'Cost price set nahi ho saki'), 'error'); return; }
+        // v2.3.0 (P3-8) — Food Cost Owner edit mein disabled NAHI
+        // hoti: DB.updateItem ke foodCost patch se save hoti hai.
+        if (foodCostIn) {
+          const fcRes = DB.updateItem ? DB.updateItem(prod.id, { foodCost: foodCostVal }, window.App.user) : { ok: true };
+          if (!fcRes.ok) { notify('Issue — ' + (fcRes.message || 'Food cost save nahi ho saki'), 'error'); return; }
+        }
         window.App.save();
         closeForm();
         notify('Ho Gaya ✓ — Cost price update ho gaya: ' + (prod.name || ''), 'success');
         renderItems(container);
       } else {
         const patch = { name, type: typeSel.value, category: catIn.value.trim(), unit: unitSel.value, price: rec.price, lowThreshold: rec.lowThreshold, sku: rec.sku, barcode: rec.barcode };
+        if (foodCostIn) patch.foodCost = foodCostVal;
         const res = DB.updateItem ? DB.updateItem(prod.id, patch, window.App.user) : { ok: true };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Item update nahi ho saka'), 'error'); return; }
         window.App.save();

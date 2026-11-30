@@ -9,6 +9,12 @@
  * from every total and counted separately; deleted sales come from
  * the deletedSales log via getSalesSummary. No cost/profit here.
  * Wrapped in an IIFE.
+ *
+ * v2.3.0 (Worker E, P3-3): Breakdown tab mein Waiter aur Rider
+ * dimensions — sale-by-sale grouping (amount = subtotal, discount =
+ * sale discount, total = amount − discount), bilkul payment /
+ * order-type / cashier jaisi. Naam na ho to 'Waiter nahi' /
+ * 'Rider nahi' bucket. Koi cost/foodCost/purchasePrice yahan nahi.
  */
 (function () {
 'use strict';
@@ -76,11 +82,19 @@ function subtotalDiscount() {
   });
   return { subtotal, discount };
 }
+/* Breakdown dimension labels (thead + heading). 'item' ki heading
+ * 'Item-wise' rehti hai (pehle jaisi); baaki dimensions ka naam. */
+const GROUP_LABELS = { item: 'Item', category: 'Category', payment: 'Payment Method', ordertype: 'Order Type', cashier: 'Cashier', waiter: 'Waiter', rider: 'Rider' };
+function groupTitle() { return groupBy === 'item' ? 'Item-wise' : (GROUP_LABELS[groupBy] || 'Item'); }
+function personLabel(name, fallback) {
+  const n = name == null ? '' : String(name).trim();
+  return n || fallback;
+}
 /* Breakdown rows (web getSalesBreakdown shape: label / qty / amount /
  * discount / total, sorted by amount desc). Item + category group
  * line-by-line (discount 0 at line level, web jaisa); payment /
- * order-type / cashier group sale-by-sale (amount = subtotal,
- * discount = sale discount, total = amount − discount). */
+ * order-type / cashier / waiter / rider group sale-by-sale (amount =
+ * subtotal, discount = sale discount, total = amount − discount). */
 function breakdownRows() {
   const st = S();
   const sales = salesInScope();
@@ -120,6 +134,11 @@ function breakdownRows() {
       if (groupBy === 'payment') label = s.paymentMethod || '—';
       else if (groupBy === 'ordertype') label = orderLabel(s.orderType);
       else if (groupBy === 'cashier') label = s.cashierName || '—';
+      // v2.3.0 (P3-3): waiter/rider — sale par stamped naam; naam na
+      // ho (null / khaali — purani sales) to 'Waiter nahi' / 'Rider
+      // nahi' bucket mein gina jata hai.
+      else if (groupBy === 'waiter') label = personLabel(s.waiterName, 'Waiter nahi');
+      else if (groupBy === 'rider') label = personLabel(s.riderName, 'Rider nahi');
       addRow(label, qty, Number(s.subtotal) || 0, Number(s.discount) || 0);
     });
   }
@@ -202,7 +221,7 @@ function renderSalesSummary(container) {
     '<button type="button" class="btn' + (tab === 'summary' ? ' btn-primary' : '') + '" data-tab="summary">Summary</button>' +
     '<button type="button" class="btn' + (tab === 'detailed' ? ' btn-primary' : '') + '" data-tab="detailed">Detailed — Bill List</button>' +
     '<button type="button" class="btn' + (tab === 'tafseel' ? ' btn-primary' : '') + '" data-tab="tafseel">Tafseel — Analytics</button>' +
-    '<button type="button" class="btn' + (tab === 'breakdown' ? ' btn-primary' : '') + '" data-tab="breakdown">Breakdown — Item-wise</button>' +
+    '<button type="button" class="btn' + (tab === 'breakdown' ? ' btn-primary' : '') + '" data-tab="breakdown">Breakdown — ' + esc(groupTitle()) + '</button>' +
     '</div>');
   tabs.querySelectorAll('button[data-tab]').forEach((b) => b.addEventListener('click', () => {
     tab = b.getAttribute('data-tab');
@@ -331,13 +350,15 @@ function renderSalesSummary(container) {
   }
 
   if (tab === 'breakdown') {
-    const bCard = el('<div class="card"><h2>Breakdown — Item-wise Bikri</h2></div>');
-    const groupRow = el('<div class="toolbar"><div class="field"><label>Group By</label><select id="ss-group" class="input">' +
+    const bCard = el('<div class="card"><h2>Breakdown — ' + esc(groupTitle()) + ' Bikri</h2></div>');
+    const groupRow = el('<div class="toolbar"><div class="field"><label>Group By</label><select id="ss-group" class="input ss-group-select">' +
       '<option value="item"' + (groupBy === 'item' ? ' selected' : '') + '>Item</option>' +
       '<option value="category"' + (groupBy === 'category' ? ' selected' : '') + '>Category</option>' +
       '<option value="payment"' + (groupBy === 'payment' ? ' selected' : '') + '>Payment Method</option>' +
       '<option value="ordertype"' + (groupBy === 'ordertype' ? ' selected' : '') + '>Order Type</option>' +
       '<option value="cashier"' + (groupBy === 'cashier' ? ' selected' : '') + '>Cashier</option>' +
+      '<option value="waiter"' + (groupBy === 'waiter' ? ' selected' : '') + '>Waiter</option>' +
+      '<option value="rider"' + (groupBy === 'rider' ? ' selected' : '') + '>Rider</option>' +
       '</select></div></div>');
     bCard.appendChild(groupRow);
     groupRow.querySelector('#ss-group').addEventListener('change', (e) => {
@@ -354,10 +375,10 @@ function renderSalesSummary(container) {
       const body = rows.map((r) =>
         '<tr><td><b>' + esc(r.label) + '</b></td><td><b>' + r.qty + '</b></td><td class="r-right">' + money(r.amount) + '</td><td class="r-right">' + money(r.discount) + '</td><td class="r-right"><b>' + money(r.total) + '</b></td></tr>'
       ).join('');
-      bCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>' + esc(groupBy === 'item' ? 'Item' : groupBy === 'category' ? 'Category' : groupBy === 'payment' ? 'Payment Method' : groupBy === 'ordertype' ? 'Order Type' : 'Cashier') + '</th><th>Qty</th><th class="r-right">Amount</th><th class="r-right">Discount</th><th class="r-right">Total</th></tr></thead><tbody>' + body +
+      bCard.appendChild(el('<div class="table-wrap"><table><thead><tr><th>' + esc(GROUP_LABELS[groupBy] || 'Item') + '</th><th>Qty</th><th class="r-right">Amount</th><th class="r-right">Discount</th><th class="r-right">Total</th></tr></thead><tbody>' + body +
         '<tr><td><b>Total</b></td><td><b>' + tQty + '</b></td><td class="r-right"><b>' + money(tAmt) + '</b></td><td class="r-right"><b>' + money(tDisc) + '</b></td><td class="r-right"><b>' + money(tTot) + '</b></td></tr>' +
         '</tbody></table></div>'));
-      bCard.appendChild(el('<p class="muted">Amount = discount se pehle; Total = Amount − Discount. Item/Category rows mein discount 0 hota hai (discount bill-level hota hai).</p>'));
+      bCard.appendChild(el('<p class="muted">Amount = discount se pehle; Total = Amount − Discount. Item/Category rows mein discount 0 hota hai (discount bill-level hota hai). Waiter/Rider rows mein amount sale ka subtotal aur discount us bill ka discount hota hai; naam na ho to sale \'Waiter nahi\' / \'Rider nahi\' mein gini jati hai.</p>'));
     }
     wrap.appendChild(bCard);
   }

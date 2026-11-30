@@ -18,7 +18,7 @@ function notify(m, t) { window.App.notify(m, t); }
 function esc(s) { return window.esc(s); }
 function el(html) { return window.el(html); }
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 function renderSettings(container) {
   container.innerHTML = '';
@@ -34,9 +34,13 @@ function renderSettings(container) {
   const nameIn = el('<input class="input" type="text" value="' + esc(settings.businessName || '') + '">');
   const addrIn = el('<input class="input" type="text" value="' + esc(settings.address || '') + '" placeholder="Address">');
   const phoneIn = el('<input class="input" type="text" value="' + esc(settings.phone || '') + '" placeholder="Phone">');
+  // v2.3.0 (P3-7) — Phone 2: business ka dusra phone; bill par
+  // "phone / phone2" chhapta hai jab dono hon (Worker B rendering).
+  const phone2In = el('<input class="input" type="text" value="' + esc(settings.phone2 || '') + '" placeholder="Phone 2 (optional)">');
   bForm.appendChild(el('<label>Business Name</label>')); bForm.appendChild(nameIn);
   bForm.appendChild(el('<label>Address</label>')); bForm.appendChild(addrIn);
   bForm.appendChild(el('<label>Phone</label>')); bForm.appendChild(phoneIn);
+  bForm.appendChild(el('<label>Phone 2</label>')); bForm.appendChild(phone2In);
   bForm.appendChild(el('<div class="form-actions"><button type="submit" class="btn btn-primary">Save</button></div>'));
   bForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -45,6 +49,7 @@ function renderSettings(container) {
     settings.businessName = name;
     settings.address = addrIn.value.trim();
     settings.phone = phoneIn.value.trim();
+    settings.phone2 = phone2In.value.trim();
     window.App.save();
     notify('Ho Gaya ✓ — Business settings save ho gayi', 'success');
   });

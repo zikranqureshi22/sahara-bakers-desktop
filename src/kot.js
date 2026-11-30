@@ -68,6 +68,18 @@ function locationName(sale) {
   const b = (S().branches || []).find((x) => String(x.id) === String(sale.branchId));
   return b ? (b.name || '') : ('Branch ' + sale.branchId);
 }
+/* v2.3.0 P3-3 — Road Side sale orderType 'takeaway' hoti hai, note
+ * mein marker hota hai (sale-bill.js jaisa); rider usi se pehchana
+ * jata hai. Naam ho to hi line chhapti hai. */
+function isRoadSideSale(sale) {
+  return !!(sale && sale.note && String(sale.note).indexOf('Road Side') !== -1);
+}
+function waiterRiderLines(sale) {
+  const out = [];
+  if (sale.orderType === 'dine_in' && sale.waiterName) out.push('Waiter: ' + sale.waiterName);
+  if ((sale.orderType === 'delivery' || isRoadSideSale(sale)) && sale.riderName) out.push('Rider: ' + sale.riderName);
+  return out;
+}
 
 /* IPC helper (renderer, nodeIntegration on) — main.js ke native
  * printer channels ke liye. Na mile to null (browser-print fallback
@@ -128,6 +140,7 @@ function kotTicketHtml(sale, lines, stationName, kotNo) {
     '<div>Order: ' + esc(orderTypeLabel(sale.orderType)) + (sale.tableNo != null ? ' · Table ' + esc(sale.tableNo) : '') + '</div>' +
     '<div>Date / Time: ' + esc(fmtDate(sale.occurredAt)) + '</div>' +
     (sale.cashierName ? '<div>Cashier: ' + esc(sale.cashierName) + '</div>' : '') +
+    waiterRiderLines(sale).map((l) => '<div>' + esc(l) + '</div>').join('') +
     '<div>From: ' + esc(locationName(sale)) + '</div>' +
     '<div class="r-line"></div>' +
     '<table><tbody>' + linesHtml + '</tbody></table>' +
@@ -188,6 +201,7 @@ function kotText(sale, slip) {
   out.push('Order: ' + orderTypeLabel(sale.orderType) + (sale.tableNo != null ? ' - Table ' + sale.tableNo : ''));
   out.push('Date / Time: ' + fmtDate(sale.occurredAt));
   if (sale.cashierName) out.push('Cashier: ' + sale.cashierName);
+  waiterRiderLines(sale).forEach((l) => out.push(l));
   out.push('------------------------------');
   (slip.lines || []).forEach((l) => out.push('x ' + (l.quantity || 0) + ' ' + (l.unit || '') + '  ' + (l.name || 'Item')));
   out.push('------------------------------');

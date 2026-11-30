@@ -128,6 +128,9 @@ function drawDetail() {
     ['Order Type', typeLabel(sale)],
     ['Order No (shift)', sale.orderNo == null ? '—' : String(sale.orderNo)],
     ['Cashier', sale.cashierName || '—'],
+    // v2.3.0 P3-3: waiter / rider — naam ho to hi dikhayein.
+    ['Waiter', sale.orderType === 'dine_in' ? (sale.waiterName || '—') : '—'],
+    ['Rider', (sale.orderType === 'delivery' || (sale.note && String(sale.note).indexOf('Road Side') !== -1)) ? (sale.riderName || '—') : '—'],
     ['Location', sale.branchId == null ? 'Warehouse Counter' : window.App.branchName(sale.branchId)],
     ['Date/Time', fmtDateTime(sale.occurredAt)],
     ['Payment', sale.paymentMethod || '—'],
@@ -153,6 +156,14 @@ function drawDetail() {
     else if (window.App.showSaleBill) window.App.showSaleBill(sale.id);
   });
   actions.appendChild(reprintBtn);
+  // v2.3.0 P3-5: WhatsApp bill share — bill preview modal khole
+  // baghair, seedha wa.me link (koi number invent nahi hota).
+  const waBtn = el('<button type="button" class="btn">WhatsApp par Bhejein</button>');
+  waBtn.addEventListener('click', () => {
+    if (window.Screens && window.Screens.SaleBill && typeof window.Screens.SaleBill.whatsappShare === 'function') window.Screens.SaleBill.whatsappShare(sale.id);
+    else notify('Issue — WhatsApp share abhi tayyar nahi hai', 'error');
+  });
+  actions.appendChild(waBtn);
   const kotBtn = el('<button type="button" class="btn">Print KOT</button>');
   kotBtn.addEventListener('click', () => {
     if (window.Screens && window.Screens.Kot && typeof window.Screens.Kot.printKot === 'function') window.Screens.Kot.printKot(sale.id);

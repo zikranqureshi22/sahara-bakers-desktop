@@ -158,6 +158,14 @@ function renderProducts(container) {
     // form mein cost field milta hi nahi (DB.updateItem patch se
     // purchasePrice waise bhi drop karta hai).
     const purchIn = isOwner() ? el('<input id="pf-purchase" class="input" type="number" min="0" step="0.01" value="' + (prod.purchasePrice != null ? esc(prod.purchasePrice) : '') + '" placeholder="Purchase price / cost (blank chhod sakte hain)">') : null;
+    // v2.3.0 (P3-8) — Food Cost field: sirf canSeeCost() walon ko
+    // dikhe (Owner hamesha; Manager sirf jab cost toggle ON ho;
+    // Counter Manager ko kabhi nahi — field milta hi nahi, 0 ya "—"
+    // bhi nahi). Khaali = null (clear). Profit/costing par koi asar
+    // nahi — sirf reference field, DB.updateItem ke foodCost patch
+    // se save hota hai. Value DB.foodCostFor se aati hai (gated).
+    const fcShown = (DB.foodCostFor ? DB.foodCostFor(prod, window.App.user) : null);
+    const foodCostIn = canSeeCost() ? el('<input id="pf-foodcost" class="input" type="number" min="0" step="0.01" value="' + (fcShown != null ? esc(fcShown) : '') + '" placeholder="Food cost (Rs) — blank chhod sakte hain">') : null;
     const detailsIn = el('<textarea id="pf-details" class="input" rows="2" placeholder="Details (jaise 50 Kg bag, fresh, waghera)">' + esc(prod.details || '') + '</textarea>');
     const lowIn = el('<input id="pf-low" class="input" type="number" min="0" step="1" value="' + (prod.lowThreshold != null ? esc(prod.lowThreshold) : '') + '" placeholder="Low stock limit (blank = default)">');
     const skuIn = el('<input id="pf-sku" class="input" type="text" value="' + esc(prod.sku || '') + '" placeholder="SKU (optional)">');
@@ -176,6 +184,8 @@ function renderProducts(container) {
     form.appendChild(el('<label>Usage Unit (I2)</label>')); form.appendChild(usageUnitIn);
     form.appendChild(el('<label>Conversion Factor (I2)</label>')); form.appendChild(factorIn);
     if (isOwner()) { form.appendChild(el('<label>Purchase Price / Cost (Rs)</label>')); form.appendChild(purchIn); }
+    // v2.3.0 (P3-8) — Food Cost field (canSeeCost walon ko hi).
+    if (canSeeCost()) { form.appendChild(el('<label>Food Cost (Rs)</label>')); form.appendChild(foodCostIn); }
     form.appendChild(el('<label>Details</label>')); form.appendChild(detailsIn);
     form.appendChild(el('<label>Low Stock Limit</label>')); form.appendChild(lowIn);
     form.appendChild(el('<label>SKU</label>')); form.appendChild(skuIn);
@@ -211,6 +221,18 @@ function renderProducts(container) {
       // v2.2.0 (I2): factor khaali = null (1); 0 ya negative mana hai.
       const factorVal = factorIn.value === '' ? null : Number(factorIn.value);
       if (factorVal != null && (!isFinite(factorVal) || factorVal <= 0)) { notify('Issue — Conversion factor 0 se zyada hona chahiye (ya khaali)', 'error'); return; }
+      // v2.3.0 (P3-8): food cost — khaali = null (clear); number 0
+      // ya zyada chahiye; negative mana hai. Field chhupa ho
+      // (Counter Manager / toggle OFF) to foodCost chhua hi nahi
+      // jata — kabhi 0 invent nahi hota.
+      let foodCostVal;
+      if (foodCostIn) {
+        if (foodCostIn.value.trim() === '') foodCostVal = null;
+        else {
+          foodCostVal = Number(foodCostIn.value);
+          if (!isFinite(foodCostVal) || foodCostVal < 0) { notify('Issue — Food cost 0 ya zyada honi chahiye (ya khaali chhod dein)', 'error'); return; }
+        }
+      }
       const rec = {
         name, type: typeSel.value, category: catIn.value.trim(), unit,
         price: priceIn.value === '' ? null : Number(priceIn.value),
@@ -222,12 +244,13 @@ function renderProducts(container) {
         usageUnit: usageUnitIn.value.trim() || null,
         conversionFactor: factorVal,
       };
+      if (foodCostIn) rec.foodCost = foodCostVal;
       if (isNew) {
         if (DB.checkUniqueness) {
           const chk = DB.checkUniqueness('products', rec, null);
           if (!chk.ok) { notify('Issue — ' + chk.message, 'error'); return; }
         }
-        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
+        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, foodCost: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
         S().products.push(np);
         if (isOwner() && purchIn && purchIn.value !== '') {
           const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(np.id, Number(purchIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
@@ -242,12 +265,20 @@ function renderProducts(container) {
         // disabled hain, is liye yahan sirf cost save hoti hai.
         const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(prod.id, purchIn.value === '' ? null : Number(purchIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
         if (!cRes.ok) { notify('Issue — ' + (cRes.message || 'Cost price set nahi ho saki'), 'error'); return; }
+        // v2.3.0 (P3-8) — Food Cost field Owner edit mein disabled
+        // NAHI hota (baqi fields ke bar-aks): ye DB.updateItem ke
+        // foodCost patch se save hota hai, setItemCostPrice se nahi.
+        if (foodCostIn) {
+          const fcRes = DB.updateItem ? DB.updateItem(prod.id, { foodCost: foodCostVal }, window.App.user) : { ok: true };
+          if (!fcRes.ok) { notify('Issue — ' + (fcRes.message || 'Food cost save nahi ho saki'), 'error'); return; }
+        }
         window.App.save();
         closeForm();
         notify('Ho Gaya ✓ — Cost price update ho gaya: ' + (prod.name || ''), 'success');
         renderProducts(container);
       } else {
         const patch = { name, type: typeSel.value, category: catIn.value.trim(), unit, price: rec.price, lowThreshold: rec.lowThreshold, sku: rec.sku, barcode: rec.barcode, purchaseUnit: rec.purchaseUnit, usageUnit: rec.usageUnit, conversionFactor: rec.conversionFactor };
+        if (foodCostIn) patch.foodCost = foodCostVal;
         const res = DB.updateItem ? DB.updateItem(prod.id, patch, window.App.user) : { ok: true };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Product update nahi ho saka'), 'error'); return; }
         prod.details = rec.details;

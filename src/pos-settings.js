@@ -30,6 +30,11 @@
  *   P-4 — Split KOT stations editor: splitKot toggle + stations
  *   (naam, categories, per-station printer) — DB.saveKotStations.
  *   KOT print khud kot.js karta hai; yahan sirf setup hai.
+ *
+ * v2.3.0 (Worker E, P3-1):
+ *   Confirmation Bill toggle — settings.confirmationBill (default
+ *   ON). Sirf flag save hota hai yahan; confirmation overlay khud
+ *   Worker B dikhata hai (sale-bill.js).
  */
 (function () {
 'use strict';
@@ -55,10 +60,14 @@ function renderPosSettings(container) {
   const billCopies = settings.posBillCopies != null ? settings.posBillCopies : 1;
   const kotEnabled = settings.kotEnabled !== false; // default on
   const kotRemarks = settings.kotRemarks !== false; // default on
+  // v2.3.0 (P3-1) — Confirmation Bill: default ON when the key is
+  // missing (DB fills true too); Worker B reads this flag to show
+  // the confirmation overlay before the final bill.
+  const confirmationBill = settings.confirmationBill !== false;
 
   const wrap = el('<div></div>');
   wrap.appendChild(el('<div class="screen-head"><h1>POS Settings</h1></div>'));
-  wrap.appendChild(el('<p class="muted">Sale screen ki settings — service charge, bill copies aur KOT. Ye settings agle sale se lagti hain.</p>'));
+  wrap.appendChild(el('<p class="muted">Sale screen ki settings — service charge, bill copies, confirmation bill aur KOT. Ye settings agle sale se lagti hain.</p>'));
 
   // ---- POS settings ----
   const pCard = el('<div class="card"><h2>POS Settings</h2></div>');
@@ -69,10 +78,14 @@ function renderPosSettings(container) {
     '</select>');
   const scValIn = el('<input class="input" id="ps-sc-value" type="number" min="0" step="any" value="' + esc(sc.value != null ? sc.value : 0) + '" placeholder="Service charge value">');
   const copiesIn = el('<input class="input" id="ps-bill-copies" type="number" min="1" step="1" value="' + esc(billCopies) + '" placeholder="Bill copies">');
+  // v2.3.0 (P3-1) — Confirmation Bill toggle (default ON).
+  const confBillWrap = el('<label class="ps-confirm-row"><input type="checkbox" id="ps-confirm-bill"' + (confirmationBill ? ' checked' : '') + '> Bill se pehle confirmation dikhayein</label>');
   pForm.appendChild(el('<label>Service Charge Type</label>')); pForm.appendChild(scTypeSel);
   pForm.appendChild(el('<label>Service Charge Value</label>')); pForm.appendChild(scValIn);
   pForm.appendChild(el('<p class="muted">Flat ho to har sale par yahi Rs lagte hain; Percent ho to subtotal ka utna % lagta hai. 0 ka matlab hai koi service charge nahi.</p>'));
   pForm.appendChild(el('<label>Bill Copies — Har sale par kitne bill print hon</label>')); pForm.appendChild(copiesIn);
+  pForm.appendChild(confBillWrap);
+  pForm.appendChild(el('<p class="muted">ON ho to final bill se pehle aik confirmation bill dikhega — bill print karne se pehle check kar lein. OFF ho to seedha final bill banta hai.</p>'));
   pForm.appendChild(el('<div class="form-actions"><button type="submit" class="btn btn-primary">Save POS Settings</button></div>'));
   pForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -84,6 +97,7 @@ function renderPosSettings(container) {
     if (!copies || copies < 1 || !Number.isInteger(copies)) { notify('Issue — Bill copies kam az kam 1 honi chahiye', 'error'); return; }
     settings.posServiceCharge = { type, value };
     settings.posBillCopies = copies;
+    settings.confirmationBill = !!confBillWrap.querySelector('#ps-confirm-bill').checked;
     window.App.save();
     notify('Ho Gaya ✓ — POS settings save ho gayi', 'success');
     renderPosSettings(container);

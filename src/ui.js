@@ -606,6 +606,10 @@ const App = {
     // DB.canSeeCost na ho to sirf Owner ko dikhe.
     const canSeeCost = (typeof DB !== 'undefined' && DB.canSeeCost) ? DB.canSeeCost(this.user) : !!(this.user && this.user.role === 'Owner');
     if (canSeeCost) infoRows.push(['Purchase Price / Cost', this.moneyOrDash(product.purchasePrice)]);
+    // v2.3.0 (P3-8, Worker F) — Food Cost row: sirf canSeeCost walon
+    // ko, aur sirf jab value ho (null = row hi nahi, kabhi "—" nahi).
+    const fc = (typeof DB !== 'undefined' && DB.foodCostFor) ? DB.foodCostFor(product, this.user) : null;
+    if (fc != null) infoRows.push(['Food Cost', this.moneyOrDash(fc)]);
     infoRows.push(
       ['Details', product.details || '—'],
       ['Low Stock Limit', product.lowThreshold == null ? '—' : String(product.lowThreshold)],

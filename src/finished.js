@@ -133,6 +133,10 @@ function renderFinished(container) {
     // v2.1.0 — Cost field sirf Owner ko dikhe. Non-Owner ko form
     // mein cost field milta hi nahi.
     const costIn = isOwner() ? el('<input id="ff-cost" class="input" type="number" min="0" step="0.01" value="' + (prod.purchasePrice != null ? esc(prod.purchasePrice) : '') + '" placeholder="Cost (Rs) — blank chhod sakte hain">') : null;
+    // v2.3.0 (P3-8, Worker F) — Food Cost field: sirf canSeeCost()
+    // walon ko (products.js/raw.js jaisa pattern). Khaali = null.
+    const fcShown = (DB.foodCostFor ? DB.foodCostFor(prod, window.App.user) : null);
+    const foodCostIn = canSeeCost() ? el('<input id="ff-foodcost" class="input" type="number" min="0" step="0.01" value="' + (fcShown != null ? esc(fcShown) : '') + '" placeholder="Food cost (Rs) — blank chhod sakte hain">') : null;
     const priceIn = el('<input id="ff-price" class="input" type="number" min="0" step="0.01" value="' + (prod.price != null ? esc(prod.price) : '') + '" placeholder="Sale price (Rs) — blank chhod sakte hain">');
     const detailsIn = el('<textarea id="ff-details" class="input" rows="2" placeholder="Details (optional)">' + esc(prod.details || '') + '</textarea>');
     form.appendChild(el('<label>Name</label>')); form.appendChild(nameIn);
@@ -140,10 +144,14 @@ function renderFinished(container) {
     form.appendChild(el('<label>Unit</label>')); form.appendChild(unitSel); form.appendChild(unitCustom);
     form.appendChild(el('<label>Godown Quantity</label>')); form.appendChild(qtyIn);
     if (isOwner()) { form.appendChild(el('<label>Cost (Rs)</label>')); form.appendChild(costIn); }
+    // v2.3.0 (P3-8) — Food Cost field (canSeeCost walon ko hi).
+    if (canSeeCost()) { form.appendChild(el('<label>Food Cost (Rs)</label>')); form.appendChild(foodCostIn); }
     form.appendChild(el('<label>Sale Price (Rs)</label>')); form.appendChild(priceIn);
     form.appendChild(el('<label>Details</label>')); form.appendChild(detailsIn);
     // v2.1.0 — Owner ke liye maujooda item edit karte waqt Cost
-    // Price ke ilawa SAB fields read-only/disabled hain.
+    // Price ke ilawa SAB fields read-only/disabled hain — Food Cost
+    // field is mein NAHI (products.js jaisa: food cost updateItem
+    // patch se save hoti hai, setItemCostPrice se nahi).
     if (isOwner() && !isNew) {
       [nameIn, catIn, unitSel, qtyIn, priceIn, detailsIn].forEach((inp) => { inp.disabled = true; });
     }
@@ -170,17 +178,29 @@ function renderFinished(container) {
       // badalti hai; Manager ki edit central DB.updateItem se save
       // hoti hai (jo purchasePrice/costPrice patch se khud drop
       // karta hai).
+      // v2.3.0 (P3-8): food cost — khaali = null (clear); number 0
+      // ya zyada chahiye; negative mana hai. Field chhupa ho to
+      // foodCost chhua hi nahi jata — kabhi 0 invent nahi hota.
+      let foodCostVal;
+      if (foodCostIn) {
+        if (foodCostIn.value.trim() === '') foodCostVal = null;
+        else {
+          foodCostVal = Number(foodCostIn.value);
+          if (!isFinite(foodCostVal) || foodCostVal < 0) { notify('Issue — Food cost 0 ya zyada honi chahiye (ya khaali chhod dein)', 'error'); return; }
+        }
+      }
       const rec = {
         name, type: 'finished', category: catIn.value.trim(), unit,
         price: priceIn.value === '' ? null : Number(priceIn.value),
         details: detailsIn.value.trim() || null,
       };
+      if (foodCostIn) rec.foodCost = foodCostVal;
       if (isNew) {
         if (DB.checkUniqueness) {
           const chk = DB.checkUniqueness('products', rec, null);
           if (!chk.ok) { notify('Issue — ' + chk.message, 'error'); return; }
         }
-        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
+        const np = Object.assign({ id: DB.nextId('products'), status: 'active', image: '', purchasePrice: null, foodCost: null, stock: 0, branchStocks: (S().branches || []).map((b) => ({ branchId: b.id, qty: 0 })) }, rec);
         S().products.push(np);
         if (isOwner() && costIn && costIn.value !== '') {
           const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(np.id, Number(costIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
@@ -200,12 +220,19 @@ function renderFinished(container) {
         // disabled hain, is liye yahan sirf cost save hoti hai.
         const cRes = DB.setItemCostPrice ? DB.setItemCostPrice(prod.id, costIn.value === '' ? null : Number(costIn.value), window.App.user) : { ok: false, message: 'Cost price set nahi ho saki' };
         if (!cRes.ok) { notify('Issue — ' + (cRes.message || 'Cost price set nahi ho saki'), 'error'); return; }
+        // v2.3.0 (P3-8) — Food Cost Owner edit mein disabled NAHI
+        // hoti: DB.updateItem ke foodCost patch se save hoti hai.
+        if (foodCostIn) {
+          const fcRes = DB.updateItem ? DB.updateItem(prod.id, { foodCost: foodCostVal }, window.App.user) : { ok: true };
+          if (!fcRes.ok) { notify('Issue — ' + (fcRes.message || 'Food cost save nahi ho saki'), 'error'); return; }
+        }
         window.App.save();
         closeForm();
         notify('Ho Gaya ✓ — Cost price update ho gaya: ' + (prod.name || ''), 'success');
         renderFinished(container);
       } else {
         const patch = { name, type: 'finished', category: catIn.value.trim(), unit, price: rec.price };
+        if (foodCostIn) patch.foodCost = foodCostVal;
         const res = DB.updateItem ? DB.updateItem(prod.id, patch, window.App.user) : { ok: true };
         if (!res.ok) { notify('Issue — ' + (res.message || 'Finish item update nahi ho saka'), 'error'); return; }
         prod.details = rec.details;
